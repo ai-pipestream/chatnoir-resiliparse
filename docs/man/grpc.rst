@@ -17,6 +17,7 @@ then build complete, tested clients:
 
    grpc/java-spring
    grpc/node
+   grpc/go
 
 You don't need to know gRPC already. If you have used a REST API and know roughly what a WARC record looks like, you
 have everything you need.
@@ -312,3 +313,7 @@ live server. The full source is in the repository's ``examples/grpc`` directory.
 :doc:`grpc/node`
     A TypeScript command-line tool that streams a WARC file from disk and prints a summary of every record, with proper
     back-pressure in both directions.
+
+:doc:`grpc/go`
+    A Go program that builds a CDXJ index of a WARC file, the lookup format replay tools use, from record metadata
+    alone. The tests check every offset it writes against the real file.

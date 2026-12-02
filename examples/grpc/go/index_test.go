@@ -1,0 +1,207 @@
+package main
+
+// End-to-end tests against a running fastwarc-grpc server:
+//
+//	FASTWARC_SERVER=localhost:50061 go test ./...
+//
+// The interesting ones take the offsets and lengths the index claims and
+// check them against the actual bytes of the file.
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+
+	pb "example.com/warc-cdxj/internal/fastwarcpb"
+)
+
+const testData = "../../../test-data/"
+
+func client(t *testing.T, addr string) pb.WarcServiceClient {
+	t.Helper()
+	conn, err := grpc.NewClient(addr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(16<<20)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return pb.NewWarcServiceClient(conn)
+}
+
+func index(t *testing.T, file string) ([]Entry, []byte) {
+	t.Helper()
+	data, err := os.ReadFile(testData + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	entries, err := Index(ctx, client(t, envOr("FASTWARC_SERVER", "localhost:50061")), bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entries, data
+}
+
+func TestGzipOffsetsPointAtExactlyOneMember(t *testing.T) {
+	entries, data := index(t, "warcfile.warc.gz")
+	if len(entries) != 16 {
+		t.Fatalf("got %d entries, want 16", len(entries))
+	}
+	for _, e := range entries {
+		slice := data[e.Offset : e.Offset+e.Length]
+
+		// The slice must be one complete gzip member...
+		zr, err := gzip.NewReader(bytes.NewReader(slice))
+		if err != nil {
+			t.Fatalf("%s: offset %d is not the start of a gzip member: %v", e.URL, e.Offset, err)
+		}
+		zr.Multistream(false)
+		record, err := io.ReadAll(zr)
+		if err != nil {
+			t.Fatalf("%s: slice is not a complete gzip member: %v", e.URL, err)
+		}
+		// ...holding the record we indexed...
+		if !bytes.HasPrefix(record, []byte("WARC/1.")) ||
+			!bytes.Contains(record, []byte("WARC-Type: response")) ||
+			!bytes.Contains(record, []byte("WARC-Target-URI: "+e.URL)) {
+			t.Errorf("%s: member at %d holds a different record", e.URL, e.Offset)
+		}
+		// ...and the next member (or the end of the file) starts right after it.
+		if rest := data[e.Offset+e.Length:]; len(rest) > 0 && !bytes.HasPrefix(rest, []byte{0x1f, 0x8b}) {
+			t.Errorf("%s: length %d does not end at a member boundary", e.URL, e.Length)
+		}
+		if e.Status != 200 || e.Mime != "text/html" || e.Digest == "" {
+			t.Errorf("%s: incomplete entry %+v", e.URL, e)
+		}
+	}
+}
+
+func TestPlainOffsetsPointAtRecordHeaders(t *testing.T) {
+	entries, data := index(t, "warcfile.warc")
+	if len(entries) != 16 {
+		t.Fatalf("got %d entries, want 16", len(entries))
+	}
+	for _, e := range entries {
+		record := data[e.Offset : e.Offset+e.Length]
+		if !bytes.HasPrefix(record, []byte("WARC/1.")) || !bytes.Contains(record, []byte("WARC-Target-URI: "+e.URL)) {
+			t.Errorf("%s: offset %d does not start this record", e.URL, e.Offset)
+		}
+		if rest := data[e.Offset+e.Length:]; len(rest) > 0 && !bytes.HasPrefix(rest, []byte("WARC/1.")) {
+			t.Errorf("%s: length %d does not end where the next record starts", e.URL, e.Length)
+		}
+	}
+}
+
+func TestEveryCompressionIndexesTheSameCaptures(t *testing.T) {
+	key := func(entries []Entry) string {
+		var b strings.Builder
+		for _, e := range entries {
+			b.WriteString(e.URL + " " + e.Timestamp.String() + " " + e.Digest + "\n")
+		}
+		return b.String()
+	}
+	want, _ := index(t, "warcfile.warc")
+	for _, file := range []string{"warcfile.warc.gz", "warcfile.warc.zst", "warcfile.warc.lz4"} {
+		got, _ := index(t, file)
+		if key(got) != key(want) {
+			t.Errorf("%s indexes different captures than the uncompressed file", file)
+		}
+	}
+}
+
+func TestBrokenArchiveIsAnError(t *testing.T) {
+	_, err := Index(context.Background(), client(t, envOr("FASTWARC_SERVER", "localhost:50061")),
+		strings.NewReader("this is not a WARC file\n"))
+	if err == nil || !strings.Contains(err.Error(), "Invalid WARC header") {
+		t.Fatalf("got %v, want an invalid header error", err)
+	}
+}
+
+func TestMissingServerIsUnavailable(t *testing.T) {
+	f, _ := os.Open(testData + "warcfile.warc.gz")
+	defer f.Close()
+	_, err := Index(context.Background(), client(t, "localhost:1"), f)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("got %v, want UNAVAILABLE", err)
+	}
+}
+
+// failingReader returns some bytes, then an error, like a network download
+// that breaks off.
+type failingReader struct{ r io.Reader }
+
+var errDownload = errors.New("connection reset by peer")
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if err == io.EOF {
+		return n, errDownload
+	}
+	return n, err
+}
+
+func TestInputErrorCancelsTheCall(t *testing.T) {
+	data, _ := os.ReadFile(testData + "warcfile.warc.gz")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	_, err := Index(ctx, client(t, envOr("FASTWARC_SERVER", "localhost:50061")),
+		&failingReader{bytes.NewReader(data[:50_000])})
+
+	// We want our own error back, and quickly. Without the cancel in Index
+	// the server would wait for more input until the 10 s deadline.
+	if !errors.Is(err, errDownload) {
+		t.Fatalf("got %v, want the download error", err)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("Index only returned when the deadline ran out")
+	}
+}
+
+func TestSURT(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://www.Example.com/":                "com,example)/",
+		"http://example.com":                     "com,example)/",
+		"https://blog.example.co.uk/Path/x.html": "uk,co,example,blog)/path/x.html",
+		"http://example.com:8080/a?b=2&a=1":      "com,example:8080)/a?a=1&b=2",
+		"http://example.com:80/":                 "com,example)/",
+		"http://06.live-radsport.ch/tippspiel/":  "ch,live-radsport,06)/tippspiel/",
+	} {
+		if got := SURT(in); got != want {
+			t.Errorf("SURT(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestCDXJOutputIsSorted(t *testing.T) {
+	entries, _ := index(t, "warcfile.warc.gz")
+	var out bytes.Buffer
+	if err := WriteCDXJ(&out, "warcfile.warc.gz", entries); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 16 {
+		t.Fatalf("got %d lines", len(lines))
+	}
+	for i := 1; i < len(lines); i++ {
+		if lines[i-1] > lines[i] {
+			t.Fatalf("line %d is out of order", i)
+		}
+	}
+	if !strings.HasPrefix(lines[0], "ch,live-radsport,06)/fahrerstatistik_801/anthony_ravard.html 20200808171145 {") {
+		t.Errorf("unexpected first line: %s", lines[0])
+	}
+}

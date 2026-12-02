@@ -131,7 +131,7 @@ FastWARC provides both a Python API and a command line interface (CLI).
 Main documentation: :ref:`fastwarc-manual` and :ref:`fastwarc-cli`
 
 FastWARC also provides a standalone gRPC server, allowing clients written in other languages to use it without native
-bindings. See :ref:`grpc-manual` for how to run it and write a client, with tutorials for Java and Node.js. The
+bindings. See :ref:`grpc-manual` for how to run it and write a client, with tutorials for Java, Node.js and Go. The
 `FastWARC-gRPC crate documentation <https://docs.rs/fastwarc-grpc/>`__ covers the Rust side.
 
 
