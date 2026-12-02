@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Internal Lexbor helpers.
+//! Internal helpers for converting parser data into Rust strings and values.
+//!
+//! These functions are used by the HTML parser and DOM implementation and are
+//! not part of the public API.
 
 use crate::third_party::lexbor::*;
 use std::ptr::{addr_of, addr_of_mut};
@@ -60,3 +63,25 @@ pub unsafe fn str_from_lxb_str_cb<'a, Node, Fn>(
         }
     }
 }
+
+pub unsafe fn str_from_lxb_str_cb_const<'a, Node, Fn>(
+    node: *const Node,
+    lxb_fn: unsafe extern "C" fn(*const Fn, *mut usize) -> *const lxb_char_t,
+) -> Option<&'a str> {
+    unsafe {
+        if node.is_null() {
+            return None;
+        }
+        let mut size = 0;
+        let name = lxb_fn(node.cast(), addr_of_mut!(size));
+        str_from_lxb_char_t(name, size)
+    }
+}
+
+// ===========================================================
+// Tests
+// ===========================================================
+
+#[cfg(test)]
+#[path = "lexbor_test.rs"]
+mod lexbor_test;

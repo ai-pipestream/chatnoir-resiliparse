@@ -17,8 +17,11 @@
 //! preservation. Supported are compressed and uncompressed WARC/1.0 and WARC/1.1 streams. Available compression
 //! algorithms are Gzip, Zstd, and LZ4.
 //!
-//! FastWARC belongs to the [ChatNoir Resiliparse toolkit](https://resiliparse.chatnoir.eu/en/stable/index.html)
-//! for fast and robust web data processing.
+//! > **Note:** FastWARC belongs to the [ChatNoir Resiliparse toolkit](https://resiliparse.chatnoir.eu/en/stable/index.html)
+//! > for fast and robust web data processing.
+//!
+//! This documentation covers the FastWARC Rust crate. For the Python bindings, see the
+//! [Python documentation](https://resiliparse.chatnoir.eu/en/latest/man/fastwarc.html).
 //!
 //! # Installing FastWARC
 //! To use FastWARC in your Rust project, add it as a dependency to your `Cargo.toml` to install it directly
@@ -26,7 +29,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! fastwarc = "1"    # Use correct version here
+//! fastwarc = "*"    # Use correct version here
 //! ```
 //!
 //! To build FastWARC as a standalone library, run `cargo build` from the root of this repository.
@@ -185,8 +188,9 @@
 //! filter predicates, [`has_valid_block_digest`](warc::iter::filter::has_valid_block_digest) and
 //! [`has_valid_payload_digest`](warc::iter::filter::has_valid_payload_digest) are executed only *after* the content is
 //! available, which is needed for the digest calculation. These filters will skip records without or with an invalid
-//! block or payload digest. You can also use [`ArchiveIterator::with_verify_digests()`](warc::iter::ArchiveIterator::with_verify_digests())
-//! as a shorthand for specifying explicit digest filters for both types of digests.
+//! block or payload digest. Use [`ArchiveIterator::with_verify_digests()`](warc::iter::ArchiveIterator::with_verify_digests())
+//! to verify block digests automatically before HTTP parsing. This option skips records with missing or invalid block
+//! digests and does not verify payload digests.
 //
 //! ```
 //! # use fastwarc::warc::iter::ArchiveIterator;
@@ -302,6 +306,11 @@
 //! [`WarcRecord::parse_http()`](warc::record::WarcRecord::parse_http) as long as the reader hasn't been consumed at
 //! that point.
 //!
+//! **Changed in 2.1.0.** HTTP parsing decodes transfer encoding by default and keeps content encoding applied.
+//! Use [`ArchiveIterator::with_decode_http_payload()`](warc::iter::ArchiveIterator::with_decode_http_payload) or
+//! [`WarcRecord::parse_http_with_decode()`](warc::record::WarcRecord::parse_http_with_decode) with
+//! [`AutoDecode::None`](warc::record::AutoDecode::None) to read the stored body.
+//!
 //! # Freezing Records
 //!
 //! By default, [`WarcRecord::reader_mut()`](warc::record::WarcRecord::reader_mut) returns a live reader on the WARC
@@ -353,8 +362,14 @@
 //! Both [`verify_block_digest`](warc::record::WarcRecord::verify_block_digest) and
 //! [`verify_payload_digest`](warc::record::WarcRecord::verify_payload_digest) return a [`DigestError`](warc::record::DigestError)
 //! if the headers do not exist, contain unsupported digest types, are incorrectly formatted, or are otherwise unsupported.
+//! Payload verification returns [`DigestError::NoPayload`](warc::record::DigestError::NoPayload) for revisit records.
 //! Keep in mind that the block verification will fail if the reader has been (partially) consumed, so automatic
 //! HTTP parsing has to be turned off for this to work.
+//!
+//! Payload verification decodes HTTP transfer encoding by default and keeps any content encoding applied.
+//! Verify before decoding HTTP content encoding. To hash the stored body, for example when a crawler removed
+//! the transfer coding but kept its header, read with [`AutoDecode::None`](warc::record::AutoDecode::None) and use
+//! [`verify_payload_digest_with_opts(false, false)`](warc::record::WarcRecord::verify_payload_digest_with_opts).
 //!
 //! > **Warning:** Calling either of these two methods will create an in-memory copy of the remaining record stream to
 //! > preserve its contents for further processing (if `consume` is set to `false`). That's why verifying the HTTP
@@ -444,6 +459,12 @@
 //!
 //! You can also use [`WarcRecord::write_with_checksum()`](warc::record::WarcRecord::write_with_checksum) to automatically
 //! calculate and write SHA-1 checksums of the record contents and HTTP payload (if available).
+//! Read records with [`AutoDecode::None`](warc::record::AutoDecode::None) before writing them. To generate an HTTP
+//! payload digest, parse the HTTP headers and use the checksum-writing method. The payload digest
+//! covers the transfer-decoded body with any content encoding still applied. The written block and its checksum use
+//! the stored HTTP bytes. Pass `decode_transfer = false` to
+//! [`WarcRecord::write_with_block_size_checksum_opts()`](warc::record::WarcRecord::write_with_block_size_checksum_opts)
+//! to hash the stored body for the payload digest.
 //!
 //! ## Write Compressed WARCs
 //! Compressed WARC files consist of a series frames (or members in Gzip lingo) that can individually be decompressed,
@@ -535,17 +556,19 @@
 //! have non-trivial defects nonetheless.
 //!
 //! *First*, the initial `warcinfo` records are missing the required `Content-Length` header, so we have to rely on
-//! heuristics to determine where the record ends. If quirks mode is on and the WARC is read from a Gzip-compressed
-//! stream, FastWARC will attempt to use the internal buffer boundaries for determining the record end. If you are
-//! reading the WARC as an uncompressed file, FastWARC has to seek forward to the next valid `WARC/1.1` version line.
-//! In this case, the record body will be skipped as empty. Without quirks mode, FastWARC will stop after the first
-//! header block.
+//! heuristics to determine where the record ends. If quirks mode is on, FastWARC will read and buffer a `warcinfo`
+//! record until a blank line is found (up to `max_header_len` bytes) and then scan forward to the next valid WARC
+//! version line in the next iteration. Without quirks mode, FastWARC will emit a `warcinfo` record with an empty
+//! payload and then exit with an `"Invalid WARC header"` error.
 //!
 //! *Second*, all records are of type `response` with `Content-Type: application/http; msgtype=response`, yet they
 //! contain only the HTML body and not the full HTTP response (the correct record type would be `resource` with
 //! `Content-Type: text/html`). This incorrect type description triggers FastWARC's automatic HTTP parsing, which
 //! will result in empty or incomplete record bodies. To avoid this, explicitly set
 //! [`ArchiveIterator::with_parse_http(false)`](warc::iter::ArchiveIterator::with_parse_http).
+//!
+//! *Third*, all `response` records have a number of `VDOM-*` headers, which can get extremely large (up to 1MiB).
+//! When parsing ClueWeb22 WARCs, set the iterator's `max_header_len` option accordingly.
 //!
 //!
 //! # Benchmarks

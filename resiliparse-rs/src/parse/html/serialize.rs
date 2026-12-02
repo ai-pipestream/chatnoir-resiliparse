@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Internal helper tools for serializing to HTML5 bytes.
+//! Internal helpers for serializing nodes and extracting visible text.
+//!
+//! These helpers support the public node APIs that return HTML markup or the
+//! text visible within a subtree.
 
 use crate::parse::html::lexbor::*;
 use crate::third_party::lexbor::*;
@@ -107,7 +110,6 @@ fn is_block_element(local_name: lxb_tag_id_enum_t::Type) -> bool {
             | LXB_TAG_LI
             | LXB_TAG_MAIN
             | LXB_TAG_NAV
-            | LXB_TAG_NOSCRIPT
             | LXB_TAG_OL
             | LXB_TAG_P
             | LXB_TAG_PRE
@@ -199,3 +201,11 @@ fn collapse_whitespace(s: &str) -> String {
         })
         .collect()
 }
+
+// ===========================================================
+// Tests
+// ===========================================================
+
+#[cfg(test)]
+#[path = "serialize_test.rs"]
+mod serialize_test;

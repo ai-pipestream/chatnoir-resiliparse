@@ -1,0 +1,55 @@
+name: Set up vcpkg
+description: Cache and install vcpkg dependencies
+
+runs:
+  using: composite
+  steps:
+    - name: Select vcpkg platform
+      id: select-platform
+      shell: bash
+      run: |
+        set -ex
+        os="$(printf '%s' "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')"
+        arch="$(printf '%s' "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
+        [[ "$os" != macos ]] || os=osx
+        echo "triplet=$arch-$os" >> "$GITHUB_OUTPUT"
+        echo "VCPKG_DEFAULT_TRIPLET=$arch-$os" >> "$GITHUB_ENV"
+        environment="$os"
+        if [[ "$os" == linux ]]; then
+          . /etc/os-release
+          environment="$ID-$VERSION_ID"
+        fi
+        echo "cache-prefix=$environment-$arch-vcpkg" >> "$GITHUB_OUTPUT"
+
+    - name: Cache vcpkg
+      id: cache-vcpkg
+      uses: actions/cache@v5
+      with:
+        path: |
+          .vcpkg-inst
+          ~/.cache/vcpkg/archives
+          ~/AppData/Local/vcpkg/archives
+        key: workspace-${{ steps.select-platform.outputs.cache-prefix }}-${{ hashFiles('**/vcpkg.json', '**/vcpkg-lock.json', 'resiliparse-rs/vcpkg-configuration.json', 'resiliparse-rs/vcpkg/**') }}
+        restore-keys: |
+          workspace-${{ steps.select-platform.outputs.cache-prefix }}-
+
+    - name: Install vcpkg
+      shell: bash
+      if: steps.cache-vcpkg.outputs.cache-hit != 'true'
+      run: |
+        set -xe
+        vcpkg_root="$GITHUB_WORKSPACE/.vcpkg-inst"
+        if [[ ! -x "$vcpkg_root/vcpkg" && ! -x "$vcpkg_root/vcpkg.exe" ]]; then
+          if [[ ! -d "$vcpkg_root/.git" ]]; then
+            git clone --depth=1 https://github.com/Microsoft/vcpkg "$vcpkg_root"
+          fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cmd.exe /c "$(cygpath -w "$vcpkg_root/bootstrap-vcpkg.bat")"
+          else
+            "$vcpkg_root/bootstrap-vcpkg.sh"
+          fi
+        fi
+
+    - name: Add vcpkg to PATH
+      shell: bash
+      run: echo "$GITHUB_WORKSPACE/.vcpkg-inst" >> "$GITHUB_PATH"

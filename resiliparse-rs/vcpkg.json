@@ -1,0 +1,23 @@
+{
+  "name": "resiliparse",
+  "version-string": "2.1.0",
+  "builtin-baseline": "9fa95bf687fa6ae7f2da0673a8067e5fc1515c27",
+  "dependencies": [
+    {
+      "name": "lexbor",
+      "$bindgen": {
+        "functions": "(lexbor|lxb)_.*",
+        "types": "(LEXBOR|lexbor|lxb)_.*",
+        "variables": "(LEXBOR|LXB)_.*"
+      }
+    },
+    {
+      "name": "uchardet",
+      "$bindgen": {
+        "functions": "uchardet_.*",
+        "types": "uchardet.*",
+        "variables": "UCHARDET_.*"
+      }
+    }
+  ]
+}

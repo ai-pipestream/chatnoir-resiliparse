@@ -36,7 +36,11 @@ MANIFEST
 *.bz2
 *.xz
 *.lz4
+*.zst
 *.warc
+
+# Shared test assets are versioned, including compressed archives.
+!/test-data/**
 
 # PyInstaller
 #  Usually these files are written by a python script from a template
@@ -175,8 +179,12 @@ resiliparse-py/**/*.html
 wikidumps/
 
 # third-party dependencies
-vcpkg/
 vcpkg_installed/
+.vcpkg-inst/
 
 # agents
+.agents/
 .codex
+
+# Local scratch file
+test.py

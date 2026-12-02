@@ -20,6 +20,7 @@ use crate::warc::mod_test::*;
 use data_encoding::{BASE32, HEXLOWER};
 use md5::Md5;
 use pretty_assertions::{assert_eq, assert_ne};
+use rstest::rstest;
 use sha1::{Digest, Sha1};
 use sha2::{Sha256, Sha512};
 use std::io::{self, BufRead, Read, Seek, Write};
@@ -58,26 +59,24 @@ fn record_type_from_helpers() {
     assert_eq!(<&'static str>::from(WarcRecordType::NoType), "unknown");
 }
 
+#[rstest]
+#[case::warcinfo(WarcRecordType::WarcInfo, 2, "warcinfo")]
+#[case::response(WarcRecordType::Response, 4, "response")]
+#[case::resource(WarcRecordType::Resource, 8, "resource")]
+#[case::request(WarcRecordType::Request, 16, "request")]
+#[case::metadata(WarcRecordType::Metadata, 32, "metadata")]
+#[case::revisit(WarcRecordType::Revisit, 64, "revisit")]
+#[case::conversion(WarcRecordType::Conversion, 128, "conversion")]
+#[case::continuation(WarcRecordType::Continuation, 256, "continuation")]
+fn record_type_conversions(#[case] record_type: WarcRecordType, #[case] value: u16, #[case] name: &str) {
+    assert_eq!(WarcRecordType::try_from(value), Ok(record_type));
+    assert_eq!(WarcRecordType::try_from(name), Ok(record_type));
+    assert_eq!(WarcRecordType::try_from(name.as_bytes()), Ok(record_type));
+    assert_eq!(<&'static str>::from(record_type), name);
+}
+
 #[test]
-fn record_type_conversions() {
-    let named_types = [
-        (WarcRecordType::WarcInfo, 2u16, "warcinfo"),
-        (WarcRecordType::Response, 4u16, "response"),
-        (WarcRecordType::Resource, 8u16, "resource"),
-        (WarcRecordType::Request, 16u16, "request"),
-        (WarcRecordType::Metadata, 32u16, "metadata"),
-        (WarcRecordType::Revisit, 64u16, "revisit"),
-        (WarcRecordType::Conversion, 128u16, "conversion"),
-        (WarcRecordType::Continuation, 256u16, "continuation"),
-    ];
-
-    for (record_type, value, name) in named_types {
-        assert_eq!(WarcRecordType::try_from(value), Ok(record_type));
-        assert_eq!(WarcRecordType::try_from(name), Ok(record_type));
-        assert_eq!(WarcRecordType::try_from(name.as_bytes()), Ok(record_type));
-        assert_eq!(<&'static str>::from(record_type), name);
-    }
-
+fn record_type_special_conversions() {
     assert_eq!(WarcRecordType::try_from(WarcRecordType::AnyType as u16), Ok(WarcRecordType::AnyType));
     assert_eq!(WarcRecordType::try_from(WarcRecordType::NoType as u16), Ok(WarcRecordType::NoType));
     assert_eq!(<&'static str>::from(WarcRecordType::AnyType), "unknown");
@@ -326,6 +325,13 @@ fn record_http_parsing() -> io::Result<()> {
     assert_eq!(parsed_count, raw_count);
 
     Ok(())
+}
+
+#[test]
+fn warcinfo_quirks_mode_without_length_respects_buffer_limit() {
+    let data = format!("WARC/1.1\r\nWARC-Type: warcinfo\r\n\r\nsoftware: {}\r\n\r\n", "x".repeat(100));
+    let error = WarcRecord::from_reader_with_opts(io::Cursor::new(data), true, 64).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 }
 
 #[test]
@@ -710,6 +716,110 @@ fn serialize_preserves_byte_identical_headers_until_mutated() -> io::Result<()> 
     Ok(())
 }
 
+#[rstest]
+#[case::streaming(AutoDecode::None, true)]
+#[case::preserved(AutoDecode::None, false)]
+#[case::already_transfer_decoded(AutoDecode::TransferEncoding, false)]
+fn verify_transfer_decoded_payload(#[case] auto_decode: AutoDecode, #[case] consume: bool) -> io::Result<()> {
+    let mut gzip_writer = gzip::GzipWriter::new(Vec::new());
+    gzip_writer.write_all(b"Hello")?;
+    let entity = gzip_writer.into_inner()?;
+    let mut chunk_writer = chunked::ChunkedWriter::new(Vec::new());
+    chunk_writer.write_all(&entity)?;
+    let encoded = chunk_writer.into_inner()?;
+    let data = http_response_warc_data_encoded("<urn:uuid:chunked>", &encoded, Some("chunked"), Some("gzip"));
+    let next = http_response_warc_data("<urn:uuid:next>", "next");
+    let mut record = WarcRecord::from_reader(io::Cursor::new([data, next].concat()))?;
+    record.parse_http_with_decode(auto_decode)?;
+    let digest = format!("sha1:{}", BASE32.encode(&Sha1::digest(&entity)));
+    record.headers_mut().set(WarcHeader::WarcPayloadDigest, &digest);
+
+    assert!(record.verify_payload_digest(consume).unwrap());
+    if consume {
+        assert!(!record.is_frozen());
+    } else {
+        if auto_decode == AutoDecode::None {
+            assert!(!record.verify_payload_digest_with_opts(false, false).unwrap());
+        }
+        let mut remaining = Vec::new();
+        record.reader_mut().unwrap().read_to_end(&mut remaining)?;
+        assert_eq!(
+            remaining,
+            if auto_decode == AutoDecode::None {
+                encoded
+            } else {
+                entity
+            }
+        );
+    }
+    assert_eq!(record.next().unwrap()?.record_id().as_deref(), Some("<urn:uuid:next>"));
+    Ok(())
+}
+
+#[rstest]
+#[case::chunked(b"5;key=value\r\nHello\r\n0\r\nX-Test: value\r\n\r\n", true)]
+#[case::stale_header(b"Hello", false)]
+fn write_transfer_payload_digest(#[case] stored: &[u8], #[case] decode_transfer: bool) -> io::Result<()> {
+    let data = http_response_warc_data_encoded("<urn:uuid:write-transfer>", stored, Some("chunked"), None);
+    let mut record = WarcRecord::from_reader(io::Cursor::new(data))?;
+    record.parse_http_with_decode(AutoDecode::None)?;
+    let mut serialized = Vec::new();
+    if decode_transfer {
+        record.write_with_checksum(&mut serialized)?;
+    } else {
+        record.write_with_block_size_checksum_opts(&mut serialized, 2, true, false)?;
+    }
+    assert_eq!(
+        record.headers().get(WarcHeader::WarcPayloadDigest).unwrap(),
+        format!("sha1:{}", BASE32.encode(&Sha1::digest(b"Hello")))
+    );
+
+    let mut written = WarcRecord::from_bytes(serialized)?;
+    assert!(written.verify_block_digest(false).unwrap());
+    written.parse_http_with_decode(AutoDecode::None)?;
+    assert_eq!(written.http_headers().unwrap().get("Transfer-Encoding").as_deref(), Some("chunked"));
+    assert!(written.verify_payload_digest_with_opts(false, decode_transfer).unwrap());
+    let mut body = Vec::new();
+    written.reader_mut().unwrap().read_to_end(&mut body)?;
+    assert_eq!(body, stored);
+    Ok(())
+}
+
+#[test]
+fn invalid_transfer_encoding_preserves_payload_for_retry() -> io::Result<()> {
+    let data = http_response_warc_data_encoded("<urn:uuid:stale>", b"Hello", Some("chunked"), None);
+    let mut record = WarcRecord::from_bytes(data)?;
+    record.parse_http_with_decode(AutoDecode::None)?;
+    let digest = format!("sha1:{}", BASE32.encode(&Sha1::digest(b"Hello")));
+    record.headers_mut().set(WarcHeader::WarcPayloadDigest, &digest);
+    assert!(matches!(record.verify_payload_digest(false), Err(DigestError::StreamError(_))));
+    assert!(record.verify_payload_digest_with_opts(false, false).unwrap());
+    let mut serialized = Vec::new();
+    assert!(record.write_with_checksum(&mut serialized).is_err());
+    assert!(serialized.is_empty());
+    record.write_with_block_size_checksum_opts(&mut serialized, 2, true, false)?;
+    assert!(serialized.ends_with(b"Hello\r\n\r\n"));
+    Ok(())
+}
+
+#[rstest]
+fn verify_payload_after_content_decoding(#[values(true, false)] decode_transfer: bool) -> io::Result<()> {
+    let mut gzip_writer = gzip::GzipWriter::new(Vec::new());
+    gzip_writer.write_all(b"Hello")?;
+    let entity = gzip_writer.into_inner()?;
+    let data = http_response_warc_data_encoded("<urn:uuid:gzip>", &entity, None, Some("gzip"));
+    let mut record = WarcRecord::from_bytes(data)?;
+    record.parse_http_with_decode(AutoDecode::ContentEncoding)?;
+    let digest = format!("sha1:{}", BASE32.encode(&Sha1::digest(&entity)));
+    record.headers_mut().set(WarcHeader::WarcPayloadDigest, &digest);
+
+    assert!(matches!(
+        record.verify_payload_digest_with_opts(false, decode_transfer),
+        Err(DigestError::NoPayload(_))
+    ));
+    Ok(())
+}
+
 #[test]
 fn verify_record_digests() -> io::Result<()> {
     let payload = b"ABC".to_vec();
@@ -830,6 +940,27 @@ fn verify_record_digests() -> io::Result<()> {
     reparsed.reader_mut().unwrap().read_to_end(&mut reparsed_payload)?;
     assert_eq!(reparsed_payload, b"ABC");
 
+    Ok(())
+}
+
+#[test]
+fn verify_revisit_payload_digest_is_unavailable() -> io::Result<()> {
+    // An empty local HTTP body cannot verify a digest that refers to the original payload.
+    let mut record = WarcRecord::from_bytes(warc_record_data_with_headers(
+        "revisit",
+        "<urn:uuid:21621fb4-2052-4a28-ab6e-3264e09e2b85>",
+        Some("application/http; msgtype=response"),
+        &format!(
+            "WARC-Profile: http://netpreserve.org/warc/1.1/revisit/identical-payload-digest\r\n\
+             WARC-Truncated: length\r\n\
+             WARC-Payload-Digest: sha1:{}\r\n",
+            BASE32.encode(&Sha1::digest([])),
+        ),
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+    ))?;
+    record.parse_http()?;
+
+    assert!(matches!(record.verify_payload_digest(false), Err(DigestError::NoPayload(_))));
     Ok(())
 }
 
@@ -1029,7 +1160,7 @@ fn record_encoded_http_payload_frozen_record() -> io::Result<()> {
     rec.freeze()?;
 
     // Parse HTTP and decode content.
-    rec.parse_http_with_decode(AutoDecode::TransferEncoding)?;
+    rec.parse_http()?;
     let mut decoded = Vec::with_capacity(payload_raw.len());
     rec.reader_mut().unwrap().read_to_end(&mut decoded)?;
     assert_eq!(decoded, payload_raw);
@@ -1060,7 +1191,7 @@ fn record_encoded_http_payload_frozen_record() -> io::Result<()> {
     for r in ArchiveIterator::new(io::Cursor::new(record_data)).with_parse_http(false) {
         r?.with_mut(|r| -> io::Result<()> {
             r.freeze()?;
-            r.parse_http_with_decode(AutoDecode::TransferEncoding)?;
+            r.parse_http()?;
             let mut buf = Vec::with_capacity(r.content_length() as usize);
             r.reader_mut().unwrap().read_to_end(&mut buf)?;
             assert_eq!(buf, payload_raw);

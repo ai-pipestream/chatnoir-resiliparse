@@ -15,11 +15,15 @@ on:
     branches:
       - develop
 
+permissions:
+  contents: read
+
 env:
   PYTHON_VERSION: "3.14"
   FORCE_COLOR: "1"
   MACOSX_DEPLOYMENT_TARGET: "12.0"
   PROTOC_VERSION: "35.1"
+  VCPKG_DISABLE_METRICS: "1"
 
 jobs:
   build-rust:
@@ -27,18 +31,18 @@ jobs:
     strategy:
       matrix:
         os: [ ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest ]
-        include:
-          - os: ubuntu-latest
-            protoc_platform: linux-x86_64
-          - os: ubuntu-24.04-arm
-            protoc_platform: linux-aarch_64
-          - os: windows-latest
-            protoc_platform: win64
-          - os: macos-latest
-            protoc_platform: osx-universal_binary
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+
+      - name: Set up protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          version: ${{ env.PROTOC_VERSION }}
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up vcpkg
+        uses: ./.github/actions/setup-vcpkg
 
       - name: Cache Cargo
         if: "!startsWith(github.ref, 'refs/tags/v')"
@@ -50,24 +54,24 @@ jobs:
             ~/.cargo/git/db/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Install protoc
-        shell: pwsh
-        run: |
-          Invoke-WebRequest `
-            -Uri "https://github.com/protocolbuffers/protobuf/releases/download/v$env:PROTOC_VERSION/protoc-$env:PROTOC_VERSION-${{ matrix.protoc_platform }}.zip" `
-            -OutFile "$env:RUNNER_TEMP/protoc.zip"
-          Expand-Archive "$env:RUNNER_TEMP/protoc.zip" -DestinationPath "$env:RUNNER_TEMP/protoc"
-          "$env:RUNNER_TEMP/protoc/bin" | Out-File -Append -FilePath $env:GITHUB_PATH
-          "PROTOC_INCLUDE=$env:RUNNER_TEMP/protoc/include" | Out-File -Append -FilePath $env:GITHUB_ENV
-
-      # Build only FastWARC and its gRPC service at this time. Resiliparse
-      # needs additional vcpkg dependencies.
-      # TODO: Fix this!
-      - name: Build
-        run: cargo build --verbose --color always --package fastwarc --package fastwarc-grpc
+      - name: Build workspace
+        run: cargo build --verbose --color always --workspace --exclude '*-py'
 
       - name: Run tests
-        run: cargo test --verbose --color always --package fastwarc --package fastwarc-grpc
+        run: cargo test --verbose --color always --workspace --exclude '*-py'
+
+      - name: Build standalone crate packages
+        shell: bash
+        run: |
+          set -ex
+          standalone_dir="$(mktemp -d)"
+          for crate in fastwarc resiliparse; do
+            package_id="$(cargo pkgid --package "$crate")"
+            version="${package_id##*@}"
+            cargo package --allow-dirty --no-verify --package "$crate"
+            tar -xzf "target/package/$crate-$version.crate" -C "$standalone_dir"
+            (cd "$standalone_dir/$crate-$version" && cargo build --locked)
+          done
 
   build-wheels:
     runs-on: ${{ matrix.os }}
@@ -75,59 +79,30 @@ jobs:
       matrix:
         os: [ ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest ]
     env:
-      CIBW_SKIP: "*cp38* *cp39* *-musllinux*"
+      CIBW_SKIP: "*cp39* *-musllinux*"
       CIBW_TEST_SKIP: "*-macosx_x86_64"   # x86_64 tests are flaky on arm64
       CIBW_ARCHS_MACOS: "x86_64 arm64"
       CIBW_MANYLINUX_X86_64_IMAGE: ghcr.io/chatnoir-eu/resiliparse-manylinux_2_28_x86_64:latest
       CIBW_MANYLINUX_AARCH64_IMAGE: ghcr.io/chatnoir-eu/resiliparse-manylinux_2_28_aarch64:latest
+      CIBW_ENVIRONMENT_LINUX: RESILIPARSE_USE_SYSTEM_LIBS=1
       CIBW_REPAIR_WHEEL_COMMAND_MACOS: >-
-        DYLD_LIBRARY_PATH=$(pwd)/vcpkg_installed/$(echo {delocate_archs} | sed s/x86_64/x64/)-osx/lib
         delocate-wheel --require-archs {delocate_archs} -w {dest_dir} {wheel}
       CIBW_BEFORE_BUILD_WINDOWS: "python -m pip install delvewheel"
       CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: >-
-        delvewheel repair --add-path vcpkg_installed\x64-windows\bin -w {dest_dir} {wheel}
+        delvewheel repair -w {dest_dir} {wheel}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Cache Vcpkg
-        uses: actions/cache@v5
-        id: cache-vcpkg
-        if: "!startsWith(github.ref, 'refs/tags/v') && (runner.os == 'macOS' || runner.os == 'Windows')"
+      - name: Set up Python
+        uses: actions/setup-python@v6
         with:
-          path: |
-            ~/.cache/vcpkg/archives
-            ~/AppData/Local/vcpkg/archives
-          key: ${{ runner.os }}-vcpkg-${{ hashFiles('**/vcpkg.json', '**/vcpkg-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-vcpkg-
+          python-version: ${{ env.PYTHON_VERSION }}
 
-      - name: Install Vcpkg Dependencies
-        if: runner.os == 'macOS' || runner.os == 'Windows'
-        shell: bash
-        run: |
-          set -xe
-
-          # Windows
-          if [ -d /c/vcpkg ]; then
-            vcpkg install --triplet=x64-windows
-
-          # MacOS
-          elif [ "$(uname -s)" == "Darwin" ]; then
-            git clone https://github.com/Microsoft/vcpkg
-            ./vcpkg/bootstrap-vcpkg.sh
-
-            # Use to two install roots and merge manually, otherwise the second install clears out the previous
-            ./vcpkg/vcpkg install --triplet=x64-osx
-            ./vcpkg/vcpkg install --triplet=arm64-osx --x-install-root vcpkg_installed2
-            cp -a vcpkg_installed2/* vcpkg_installed/
-            rm -r vcpkg_installed2
-
-          else
-            echo "Unsupported platform." >&2
-            exit 1
-          fi
+      - name: Set up vcpkg
+        if: runner.os != 'Linux'
+        uses: ./.github/actions/setup-vcpkg
 
       - name: Install Rust Cross-compilation Targets
         if: runner.os == 'macOS'
@@ -136,21 +111,17 @@ jobs:
           rustup target add aarch64-apple-darwin
           rustup target add x86_64-apple-darwin
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-
       - name: Build FastWARC
-        uses: pypa/cibuildwheel@v3.4
+        uses: pypa/cibuildwheel@v4.3
         with:
           package-dir: fastwarc-py
           output-dir: wheelhouse
         env:
-          CIBW_TEST_COMMAND: python -m pytest --capture=sys --verbose {project}/fastwarc-py/fastwarc-pytest
+          CIBW_TEST_SOURCES: pytest.ini test-data fastwarc-py/tests
+          CIBW_TEST_COMMAND: python -m pytest --capture=sys --verbose fastwarc-py/tests
 
       - name: Build Resiliparse
-        uses: pypa/cibuildwheel@v3.4
+        uses: pypa/cibuildwheel@v4.3
         with:
           package-dir: resiliparse-py
           output-dir: wheelhouse
@@ -158,7 +129,8 @@ jobs:
           CIBW_BEFORE_TEST: >-
             python -c "import glob, platform, re, sysconfig; open('fastwarc.txt', 'w').write(glob.glob('wheelhouse/fastwarc-*-cp*-cp' + re.match(r'^.*(?:cpython|cp)-?(3\d+t?)', sysconfig.get_config_var('EXT_SUFFIX'))[1] + '-*_' + platform.machine().lower() + '.whl')[0])" &&
             python -m pip install -r fastwarc.txt
-          CIBW_TEST_COMMAND: python -m pytest --capture=sys --verbose {project}/tests/resiliparse
+          CIBW_TEST_SOURCES: pytest.ini test-data resiliparse-py/tests
+          CIBW_TEST_COMMAND: python -m pytest --capture=sys --verbose resiliparse-py/tests
 
       - name: Upload Wheels
         uses: actions/upload-artifact@v7
@@ -170,6 +142,8 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/chatnoir-eu/resiliparse-manylinux_2_28_x86_64:latest
+    env:
+      RESILIPARSE_USE_SYSTEM_LIBS: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -180,11 +154,19 @@ jobs:
       - name: Build FastWARC
         run: python${PYTHON_VERSION} -m pip install -e "fastwarc-py[all,test]"
 
+      - name: Build Resiliparse
+        run: python${PYTHON_VERSION} -m pip install -e "resiliparse-py[all,test]"
+
       - name: Check stubs
         run: |
           set -ex
-          cd fastwarc-py
-          python${PYTHON_VERSION} -m mypy.stubtest fastwarc --mypy-config-file pyproject.toml --allowlist=stubtest-allowlist.txt
+          (cd fastwarc-py &&
+            python${PYTHON_VERSION} -m mypy.stubtest fastwarc \
+              --mypy-config-file pyproject.toml --allowlist=stubtest-allowlist.txt)
+
+          (cd resiliparse-py &&
+            python${PYTHON_VERSION} -m mypy.stubtest resiliparse \
+              --mypy-config-file pyproject.toml --allowlist=stubtest-allowlist.txt --ignore-unused-allowlist)
 
   build-sdist:
     runs-on: ubuntu-latest
@@ -217,10 +199,18 @@ jobs:
     container:
       image: ghcr.io/chatnoir-eu/resiliparse-manylinux_2_28_x86_64:latest
     env:
-      DEBUG: "1"
-      SETUPTOOLS_RUST_CARGO_PROFILE: "dev"
-      ASAN: "1"
-      ASAN_OPTIONS: leak_check_at_exit=0
+      RUSTUP_TOOLCHAIN: nightly
+      # An explicit target keeps sanitizer flags out of build scripts and proc macros.
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+      CPATH: /opt/libs-asan/include
+      # Both extensions share the preloaded system runtime.
+      RUSTFLAGS: >-
+        -L native=/opt/libs-asan/lib
+        -Zsanitizer=address -Zexternal-clangrt -Cforce-frame-pointers=yes -Clink-arg=-lasan
+      CFLAGS: "-fsanitize=address -fno-omit-frame-pointer"
+      CXXFLAGS: "-fsanitize=address -fno-omit-frame-pointer"
+      # CPython and third-party modules retain allocations at interpreter shutdown.
+      ASAN_OPTIONS: detect_leaks=0
 
     steps:
       - name: Checkout
@@ -228,23 +218,57 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Build Extensions
+      - name: Set up protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          version: ${{ env.PROTOC_VERSION }}
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up sanitizer toolchain
+        shell: bash
         run: |
           set -ex
-          python${PYTHON_VERSION} -m pip install -e "fastwarc-py[all,test]"
-          python${PYTHON_VERSION} -m pip install -e "resiliparse-py[all,test]"
+
+          scripts_dir="$(python${PYTHON_VERSION} -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
+          echo "$scripts_dir" >> "$GITHUB_PATH"
+          # GCC's libasan.so can be a linker script. Resolve the runtime used by a linked executable.
+          asan_probe="$RUNNER_TEMP/asan-probe"
+          printf 'int main(void) { return 0; }\n' | gcc -fsanitize=address -x c - -o "$asan_probe"
+          asan_runtime="$(ldd "$asan_probe" | awk '$1 ~ /^libasan[.]so[.]/ { print $3 }')"
+          test -f "$asan_runtime"
+          LD_PRELOAD="$asan_runtime" "$asan_probe"
+          echo "ASAN_RUNTIME=$asan_runtime" >> "$GITHUB_ENV"
+
+      - name: Build Extensions
+        shell: bash
+        run: |
+          set -ex
+
+          python${PYTHON_VERSION} -m pip install maturin
+          python${PYTHON_VERSION} -m pip install --no-build-isolation \
+            --config-settings="maturin.build-args=--profile dev --target ${CARGO_BUILD_TARGET}" \
+            -e "fastwarc-py[all,test]"
+          python${PYTHON_VERSION} -m pip install --no-build-isolation \
+            --config-settings="maturin.build-args=--profile dev --target ${CARGO_BUILD_TARGET}" \
+            -e "resiliparse-py[all,test]"
 
       - name: Run Tests
+        shell: bash
         run: |
-          export LD_PRELOAD="$(ldconfig -p | grep libasan | head -n1 | awk '{print $4}')"
-          python${PYTHON_VERSION} -m pytest --capture=sys --verbose tests fastwarc-py/fastwarc-pytest
+          set -ex
+
+          # Preload only test executables, keeping Cargo, rustc, and proc macros unaffected.
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="env LD_PRELOAD=$ASAN_RUNTIME"
+          export RUSTDOCFLAGS="$RUSTFLAGS"
+          cargo test --workspace --exclude '*-py' --target "$CARGO_BUILD_TARGET" --verbose
+          LD_PRELOAD="$ASAN_RUNTIME" python${PYTHON_VERSION} -m pytest --capture=sys --verbose
 
   build-coverage:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/chatnoir-eu/resiliparse-manylinux_2_28_x86_64:latest
     env:
-      TRACE: "1"
+      RESILIPARSE_USE_SYSTEM_LIBS: "1"
 
     steps:
       - name: Checkout
@@ -252,39 +276,48 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Set up protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          version: ${{ env.PROTOC_VERSION }}
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Build Extensions
         shell: bash
         run: |
           set -ex
-          
+
           # Set up llvm-cov env
           source <(cargo llvm-cov show-env --sh)
-          
+
           # Build wheels
-          python${PYTHON_VERSION} -m pip install cython setuptools setuptools-rust tomli-w codecov-cli
-          python${PYTHON_VERSION} -m pip install --no-build-isolation -e "fastwarc-py[all,test]"
-          python${PYTHON_VERSION} -m pip install --no-build-isolation -e "resiliparse-py[all,test]"
+          export PATH="$(python${PYTHON_VERSION} -c 'import sysconfig; print(sysconfig.get_path("scripts"))'):$PATH"
+          python${PYTHON_VERSION} -m pip install maturin codecov-cli
+
+          # Maturin defaults to release builds, explicitly set debug profile.
+          python${PYTHON_VERSION} -m pip install --no-build-isolation \
+            --config-settings="maturin.build-args=--profile dev" -e "fastwarc-py[all,test]"
+          python${PYTHON_VERSION} -m pip install --no-build-isolation \
+            --config-settings="maturin.build-args=--profile dev" -e "resiliparse-py[all,test]"
 
       - name: Run Tests
         shell: bash
         run: |
           set -ex
-          
+
           # Set up llvm-cov env
           source <(cargo llvm-cov show-env --sh)
-          
-          # Run FastWARC tests
-          # TODO: Run Resiliparse as well
-          cargo test --package fastwarc
-          
-          # Run Python tests
-          python${PYTHON_VERSION} -m pytest --cov \
-            --cov-report xml:pytest-coverage.xml \
-            --junitxml=pytest-report.junit.xml \
-            tests \
-            fastwarc-py/fastwarc-pytest
-          
-          # Generate Rust coverage report
+
+          # Run Rust tests (excluding PyO3 wrappers)
+          cargo test --workspace --exclude '*-py'
+
+          # Run Python tests (install apache_beam manually, which is skipped in 3.14)
+          python${PYTHON_VERSION} -m pip install apache_beam
+          python${PYTHON_VERSION} -m pytest \
+            --cov --cov-report xml:pytest-coverage.xml \
+            --junitxml=pytest-report.junit.xml
+
+          # Generate Rust coverage report (includes PyO3 wrappers)
           cargo llvm-cov report --lcov --output-path cargo-coverage.info
 
       # We cannot use the Codecov GitHub action due to incompatible Glibc versions
@@ -340,6 +373,8 @@ jobs:
     needs: build-rust
     container:
       image: ghcr.io/chatnoir-eu/resiliparse-manylinux_2_28_x86_64:latest
+    env:
+      RESILIPARSE_USE_SYSTEM_LIBS: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -352,7 +387,7 @@ jobs:
 
   build-python-docs:
     runs-on: ubuntu-latest
-    needs: [ build-wheels, build-asan, build-sdist, check-mypy, build-rust ]
+    needs: [ build-wheels, build-sdist, check-mypy, build-rust ]
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -386,24 +421,24 @@ jobs:
           cd docs
           make html
 
-      - name: Wait
-        if: github.ref == 'refs/heads/develop'
-        run: sleep 120
-
-      - name: Trigger Readthedocs Build (Latest)
-        if: github.ref == 'refs/heads/develop'
+  trigger-readthedocs:
+    runs-on: ubuntu-latest
+    needs: [ build-rust-docs, build-python-docs ]
+    if: github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Trigger Readthedocs Build
         uses: dfm/rtds-action@v1
         with:
           webhook_url: ${{ secrets.RTDS_WEBHOOK_URL }}
           webhook_token: ${{ secrets.RTDS_WEBHOOK_TOKEN }}
-          commit_ref: ${{ github.ref }}
+          commit_ref: ${{ github.ref == 'refs/heads/develop' && 'refs/heads/latest' || 'refs/tags/stable' }}
 
   publish-crates:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     container:
       image: ghcr.io/chatnoir-eu/resiliparse-manylinux_2_28_x86_64:latest
-    needs: [ build-rust-docs, build-python-docs, build-coverage ]
+    needs: [ build-rust-docs, build-python-docs, build-coverage, build-asan ]
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -423,7 +458,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     container:
       image: ghcr.io/chatnoir-eu/resiliparse-manylinux_2_28_x86_64:latest
-    needs: [ build-rust-docs, build-python-docs, build-coverage ]
+    needs: [ build-rust-docs, build-python-docs, build-coverage, build-asan ]
     steps:
       - name: Download Wheels
         uses: actions/download-artifact@v4
@@ -448,13 +483,3 @@ jobs:
 
           TWINE_PASSWORD="$TWINE_PASSWORD1" python${PYTHON_VERSION} -m twine upload fastwarc-*.whl fastwarc-*.tar.gz
           TWINE_PASSWORD="$TWINE_PASSWORD2" python${PYTHON_VERSION} -m twine upload resiliparse-*.whl resiliparse-*.tar.gz
-
-      - name: Wait
-        run: sleep 120
-
-      - name: Trigger Readthedocs Build (Stable)
-        uses: dfm/rtds-action@v1
-        with:
-          webhook_url: ${{ secrets.RTDS_WEBHOOK_URL }}
-          webhook_token: ${{ secrets.RTDS_WEBHOOK_TOKEN }}
-          commit_ref: ${{ github.ref }}
