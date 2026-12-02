@@ -78,6 +78,16 @@ The plan needs one idea, and everything else follows from it. The server tells u
 So we keep the last indexable record "pending", and when the next record start arrives, its position closes the
 pending one. The very last record ends where the file ends.
 
+.. mermaid::
+
+    flowchart LR
+        R1["request<br/>stream_pos 125082"] --> R2["response<br/>stream_pos 125552"]
+        R2 --> R3["metadata<br/>stream_pos 131383"]
+        R3 --> R4["request<br/>stream_pos 131808"]
+
+These are the records around the Dutch capture from the top of this page. We index only the response, but the
+metadata record after it is what tells us its length: 131,383 - 125,552 = 5,831 bytes.
+
 Because ``stream_pos`` counts bytes of what *we* sent, for a gzip file it's a position in the compressed file. That's
 precisely what an index needs. WARC files are compressed record by record, each record in its own gzip member, so
 the range from one ``stream_pos`` to the next is one self-contained gzip member that can be decompressed on its own.
@@ -100,6 +110,16 @@ Sending and Receiving at the Same Time
 --------------------------------------
 
 ``Index`` starts the call and splits the work between two goroutines:
+
+.. mermaid::
+
+    flowchart LR
+        F[(archive file)] --> UP[upload goroutine]
+        UP -- "Send: config, then chunks, then CloseSend" --> S[(fastwarc-grpc)]
+        S -- "Recv: record events" --> RX["Index (receiving loop)"]
+        RX --> E[index entries]
+        UP -. "cancel() if reading the file fails" .-> S
+
 
 .. literalinclude:: ../../../examples/grpc/go/index.go
    :language: go

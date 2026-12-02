@@ -12,6 +12,21 @@ This is the first stage of a lot of real projects, from building a search index 
 it's a good fit for the streaming API: nothing ever holds the whole archive in memory, and a slow analysis step
 automatically slows down the parsing instead of piling up records.
 
+.. mermaid::
+
+    flowchart LR
+        U([curl]) -- WARC upload --> A[AnalyzeController]
+        A --> W[WarcRecordStream]
+        W -- archive chunks --> S[(fastwarc-grpc)]
+        S -- record events --> W
+        W -- one record --> T[Tika: plain text]
+        T --> N[OpenNLP: language]
+        N -- one JSON line --> U
+        T -. slow analysis pauses reading .-> W
+
+The dotted arrow is the part that's easy to get wrong. While Tika and OpenNLP are busy with one page, we don't ask the
+server for the next record, and gRPC's flow control carries that pause all the way back to the upload.
+
 Read :ref:`grpc-manual` first if you haven't. This tutorial assumes you know what ``record_start``, ``payload_chunk``
 and ``record_end`` are.
 

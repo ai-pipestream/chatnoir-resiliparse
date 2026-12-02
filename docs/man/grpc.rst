@@ -139,6 +139,29 @@ you'll use for real work, and the one the tutorials concentrate on.
 How a ParseWarc Stream Works
 ----------------------------
 
+Before the details, here is the whole conversation for a small archive with two records. Note that the two directions
+overlap: results for the first record come back while the client is still uploading the rest of the file.
+
+.. mermaid::
+
+    sequenceDiagram
+        participant C as Client
+        participant S as fastwarc-grpc
+        C->>S: config
+        C->>S: chunk (bytes 0 to 256 KiB)
+        C->>S: chunk
+        S-->>C: record_start (record 1)
+        C->>S: chunk
+        S-->>C: payload_chunk
+        S-->>C: payload_chunk
+        S-->>C: record_end
+        C->>S: last chunk
+        C->>S: half-close (no more data)
+        S-->>C: record_start (record 2)
+        S-->>C: payload_chunk
+        S-->>C: record_end
+        S-->>C: stream ends with status OK
+
 What you send
 ^^^^^^^^^^^^^
 
@@ -202,6 +225,17 @@ A gRPC status error
     (``INVALID_ARGUMENT``), all parser slots were busy (``RESOURCE_EXHAUSTED``), you asked for a file you may not read
     (``PERMISSION_DENIED``) or someone cancelled. These arrive the way your gRPC library reports failed calls, usually
     as an exception or an error callback, not as a message on the stream.
+
+.. mermaid::
+
+    flowchart TD
+        P{What went wrong?}
+        P -->|one bad record| R["record_error, recoverable: true"]
+        R --> RN[log it, the stream goes on with the next record]
+        P -->|broken WARC framing| F["record_error, recoverable: false"]
+        F --> FN[stream ends normally, nothing after it is trustworthy]
+        P -->|the call itself failed| G[gRPC status error]
+        G --> GN[your library throws or calls its error callback]
 
 One case is easy to miss. If the archive simply *ends* in the middle of a record, because a download was cut short, the
 server sends what it has and closes that record with a ``record_end`` whose ``payload_length`` is smaller than you might
