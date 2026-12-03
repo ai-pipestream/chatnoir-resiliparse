@@ -3,12 +3,12 @@
 Tutorial: A WARC Command-Line Tool in Node.js
 =============================================
 
-In this tutorial we'll write ``warc-summary``, a command-line tool in TypeScript that streams a WARC file through the
+In this tutorial we write ``warc-summary``, a TypeScript command-line tool that streams a WARC file through the
 FastWARC gRPC service and prints one line per record:
 
 .. code-block:: console
 
-    $ node src/cli.ts test-data/warcfile.warc.gz
+    $ node src/cli.ts ../../../test-data/warcfile.warc.gz
     warcinfo  -    -                              501  -
     request   -    -                                0  http://003338.cn/l41/481397.html
     response  200  text/html                    36331  http://003338.cn/l41/481397.html
@@ -16,16 +16,13 @@ FastWARC gRPC service and prints one line per record:
     ...
     50 records in 0.04 s
 
-It's a small program, but it has to get the same things right as any serious client: generating types from the proto
+It is a small program, but it has to get the same things right as any real client: generating types from the proto
 files, uploading a file without loading it into memory, turning the stream of events back into records, and stopping
-cleanly when something goes wrong or the user loses interest. We'll write the gRPC part as a reusable module, so that
-the CLI itself is only a few lines of ordinary Node.js.
+cleanly on errors or when the caller loses interest. The gRPC part is a reusable module, so the CLI itself is only a
+few lines of ordinary Node.js.
 
-Read :ref:`grpc-manual` first if you haven't. This tutorial assumes you know what ``record_start``, ``payload_chunk``
-and ``record_end`` are.
-
-The finished project is in ``examples/grpc/node`` in the Resiliparse repository. Every code listing below is taken from
-those files.
+Read :ref:`grpc-manual` first. This tutorial assumes you know what ``record_start``, ``payload_chunk`` and
+``record_end`` are. The finished project is in ``examples/grpc/node``, and every listing below is taken from it.
 
 .. contents:: On this page
    :local:
@@ -35,8 +32,8 @@ those files.
 What You Need
 -------------
 
-* Node.js 22.18 or newer. From that version on, Node runs ``.ts`` files directly by stripping the type annotations, so
-  there's no build step. TypeScript itself is only used to type-check.
+* Node.js 22.18 or newer. It runs ``.ts`` files directly by stripping the type annotations, so there is no build step.
+  TypeScript is only used for type checking.
 * A running ``fastwarc-grpc`` server on ``localhost:50061``, see :ref:`grpc-manual`.
 * A clone of the Resiliparse repository. The example loads the proto files from it and uses its sample archives.
 
@@ -44,93 +41,82 @@ What You Need
 Setting Up the Project
 ----------------------
 
-We need two packages from the gRPC project: ``@grpc/grpc-js``, the gRPC implementation for Node.js, and
-``@grpc/proto-loader``, which reads ``.proto`` files at runtime:
+We need two packages: ``@grpc/grpc-js``, the gRPC implementation for Node.js, and ``@grpc/proto-loader``, which reads
+``.proto`` files at runtime:
 
 .. code-block:: bash
 
     npm install @grpc/grpc-js @grpc/proto-loader
     npm install --save-dev typescript @types/node
 
-There are two ways to use protobuf from JavaScript. You can compile the proto files into JavaScript code ahead of time,
-or you can load them when the program starts. ``proto-loader`` does the second, which keeps the project simple: no
-``protoc``, no generated JavaScript, just the ``.proto`` files.
-
-The catch is that a runtime-loaded service has no types. TypeScript has no idea what a ``ParseWarcResponse`` looks like.
-``proto-loader`` ships a second tool for that, ``proto-loader-gen-types``, which writes TypeScript interfaces that
-describe exactly what the loader will produce. We run it from an npm script:
+Loading the proto files at runtime keeps the project simple: no ``protoc`` and no generated JavaScript. The catch is
+that a service loaded at runtime has no types. ``proto-loader`` comes with a second tool for that,
+``proto-loader-gen-types``, which writes TypeScript interfaces describing what the loader will produce. We run it from
+an npm script:
 
 .. literalinclude:: ../../../examples/grpc/node/package.json
    :language: json
    :start-at: "scripts"
    :end-before: "dependencies"
 
-``prepare`` runs automatically after ``npm install``, so the types are always there. ``-I`` points at the proto
-directory in the repository, and the file name is given relative to it, because ``warc_service.proto`` imports
-``fastwarc/v1/warc.proto`` by that path. ``--importFileExtension=.ts`` makes the generated files import each other
-with a ``.ts`` extension, which Node needs in order to run them without a build step.
-
-The other flags decide how protobuf values turn into JavaScript values, and they deserve a closer look.
+``prepare`` runs after every ``npm install``, so the types are always there. ``-I`` points at the repository's proto
+directory, and the file name is relative to it, because ``warc_service.proto`` imports ``fastwarc/v1/warc.proto`` by
+that path. ``--importFileExtension=.ts`` makes the generated files import each other with a ``.ts`` extension, which
+Node needs to run them without a build step. The remaining flags control how protobuf values become JavaScript values.
+We come back to them in the next section.
 
 
 Connecting
 ----------
 
-Here is the function that loads the service and creates a client:
+This function loads the service and creates a client:
 
 .. literalinclude:: ../../../examples/grpc/node/src/warc.ts
    :language: typescript
    :start-after: // [start-connect]
    :end-before: // [end-connect]
 
-The four loader options have to match the flags we gave ``proto-loader-gen-types``. The generated types only describe
-what the loader *says* it will produce. If the two disagree, TypeScript will happily promise you a string where you get
-a number at runtime.
+The four loader options must match the flags we gave ``proto-loader-gen-types``. The generated types only describe
+what the loader is *told* to produce. If the two disagree, TypeScript promises a string and you get a number at runtime.
 
-``longs: String`` is the one that matters most. Fields like ``content_length`` and ``stream_pos`` are 64-bit integers,
-and a JavaScript number can only represent integers exactly up to 2\ :sup:`53`. Strings are always exact, and you can
-turn them into a ``BigInt`` or a ``Number`` when you know the value is small enough. ``enums: String`` gives us names
-like ``'WARC_RECORD_TYPE_RESPONSE'`` instead of ``2``, which makes code and logs readable. ``defaults: true`` fills
-unset fields with their default value, so we don't have to check for ``undefined`` everywhere. ``oneofs: true`` adds
-a ``kind`` property to messages with a ``oneof``, naming the member that is set. That makes the response handling below
-a plain ``switch``.
+``longs: String`` matters most. Fields such as ``content_length`` and ``stream_pos`` are 64-bit integers, and a
+JavaScript number is only exact up to 2\ :sup:`53`. Strings are always exact, and you can convert them to ``BigInt`` or
+``Number`` when needed. ``enums: String`` gives names like ``'WARC_RECORD_TYPE_RESPONSE'`` instead of ``2``.
+``defaults: true`` fills unset fields with their defaults, so we don't have to check for ``undefined`` everywhere.
+``oneofs: true`` adds a ``kind`` property naming which member of a ``oneof`` is set, which turns the response handling
+below into a plain ``switch``.
 
-The client options raise the maximum message size we accept from 4 MiB to the server's 16 MiB, because a batch of
+The client options raise the maximum incoming message size from 4 MiB to the server's 16 MiB, because a batch of
 records can be larger than 4 MiB.
 
 
 Uploading Without Filling Memory
 --------------------------------
 
-``parseWarc`` is an async generator. It takes any ``Readable`` stream, a file, stdin or an HTTP response, and yields
-records. The first part starts the call and the upload:
+``parseWarc`` is an async generator. It takes any ``Readable`` stream, such as a file, stdin or an HTTP response, and
+yields records. The first part starts the call and the upload:
 
 .. literalinclude:: ../../../examples/grpc/node/src/warc.ts
    :language: typescript
    :start-after: // [start-parse]
    :end-before: // [end-parse]
 
-``client.parseWarc()`` returns a *duplex* stream: we write requests to it and read responses from it, at the same time.
-We start the upload as a separate async function that we don't ``await`` straight away, so it runs while we read the
-responses further down.
+``client.parseWarc()`` returns a *duplex* stream: we write requests to it and read responses from it at the same time.
+The upload is an async function that we don't ``await`` straight away, so it runs while we read the responses below.
 
-The interesting line is the ``write`` call. Like every writable stream in Node.js, a gRPC call has a buffer. ``write()``
-returns ``false`` when that buffer is full, and the stream emits ``'drain'`` when it has room again. If you ignore the
-return value, Node keeps accepting your writes and buffering them, which with a big archive means you'll have most of
-it in memory. So when ``write()`` says stop, we stop reading the file until ``'drain'``. That's all flow control is on
-the sending side.
+The important line is the ``write`` call. Like every writable stream in Node.js, a gRPC call has a buffer. ``write()``
+returns ``false`` when the buffer is full, and the stream emits ``'drain'`` when it has room again. If you ignore the
+return value, Node keeps buffering your writes, and with a big archive most of it ends up in memory. So when
+``write()`` returns ``false``, we stop reading the file until ``'drain'``. That is all flow control means on the sending
+side. We could use ``stream.pipeline()`` to do this for us, but grpc-js's types don't fit it without a cast, and the
+explicit loop shows what is going on.
 
-The ``AbortController`` handles the case where the server finishes before we do. That happens when it hits a fatal
-error in the archive and stops reading, and in that case no ``'drain'`` would ever come. Aborting the signal makes
-``once()`` give up instead of waiting forever.
+The ``AbortController`` covers the case where the server finishes first. After a fatal error in the archive the server
+stops reading, and no ``'drain'`` would ever come. Aborting makes ``once()`` give up instead of waiting forever.
 
-If reading the file fails, the upload cancels the call. Without that, the server would wait for the rest of an archive
-that never comes and keep one of its parser slots busy. We also remember the error, so that the caller sees "file not
-found" rather than the ``CANCELLED`` status it caused.
-
-Node.js streams also offer ``stream.pipeline()``, which does the drain dance for you. It works with gRPC calls at
-runtime, but grpc-js types its streams in a way TypeScript won't accept as a pipeline destination without a cast. The
-explicit loop also shows what is actually going on, so we use that.
+If reading the file fails, the upload cancels the call. Otherwise the server would wait for the rest of the archive and
+keep a parser slot busy. We also keep the error, so the caller sees "file not found" rather than the ``CANCELLED``
+status it caused.
 
 
 Turning Events Back Into Records
@@ -143,34 +129,30 @@ The second half reads the responses:
    :start-after: // [start-read]
    :end-before: // [end-read]
 
-``for await`` on a gRPC call reads one response message at a time. If the server sent a ``batch``, we unpack it and
-treat every item as if it had arrived alone, so the rest of the code doesn't care whether batching is on.
+``for await`` on a gRPC call reads one response message at a time. A ``batch`` is unpacked and each item handled as if
+it had arrived alone, so the rest of the code doesn't care whether batching is on.
 
-The ``switch`` is a small state machine. ``recordStart`` opens a record and remembers its metadata, ``payloadChunk``
-adds to it, and ``recordEnd`` closes it and yields it to whoever is iterating over ``parseWarc``. Because
-``oneofs: true`` set the ``kind`` property, TypeScript checks the case labels for us: a typo like ``'recordStrat'``
+``recordStart`` opens a record and keeps its metadata, ``payloadChunk`` adds to it, and ``recordEnd`` closes it and
+yields it to the caller. Because of ``oneofs: true``, TypeScript checks the case labels: a typo like ``'recordStrat'``
 is a compile error.
 
-The ``aborted`` flag deals with one awkward case. When the server hits a fatal error in the middle of a record's
-payload, it sends the error, then a ``record_end`` to close the half-sent record. We pass the error on and drop the
-half-record.
+The ``aborted`` flag handles one awkward case. When the server hits a fatal error in the middle of a payload, it sends
+the error and then a ``record_end`` for the unfinished record. We pass the error on and drop the half record.
 
-Flow control on the receiving side comes for free, thanks to how generators work. Our generator is suspended at
-``yield`` until the caller asks for the next record. While it's suspended, the ``for await`` loop doesn't ask grpc-js
-for the next message, so grpc-js stops reading from the network, the server's send window fills up, and the server
-stops parsing. A slow consumer slows down the whole chain, all the way back to the file on disk, without a single line
-of code for it.
+Flow control on the receiving side comes from how generators work. The generator is paused at ``yield`` until the
+caller asks for the next record. While it is paused, ``for await`` doesn't ask grpc-js for another message, so grpc-js
+stops reading from the network, the server's send window fills up, and the server stops parsing. A slow consumer slows
+down the whole chain, back to the file on disk, without any extra code.
 
-The ``finally`` block is easy to forget and important. If the caller stops early, with a ``break`` or an exception, the
-generator is closed and only the ``finally`` block runs. We cancel the call there, so the server frees the parser slot
-straight away instead of keeping it until the connection goes away.
+The ``finally`` block is easy to forget. If the caller stops early, with ``break`` or an exception, only the
+``finally`` block runs. We cancel the call there, so the server frees its parser slot straight away.
 
 
 Reading Headers
 ---------------
 
-The URL of a record isn't one of the pre-parsed metadata fields. It's in the ``WARC-Target-URI`` header. Header names
-and values come as ``Buffer``\ s, because WARC headers aren't guaranteed to be valid UTF-8, so we decode them
+The URL of a record isn't among the pre-parsed metadata fields. It is in the ``WARC-Target-URI`` header. Header names
+and values arrive as ``Buffer``\ s, because WARC headers aren't guaranteed to be valid UTF-8, so we decode them
 ourselves:
 
 .. literalinclude:: ../../../examples/grpc/node/src/warc.ts
@@ -183,16 +165,16 @@ The Command-Line Tool
 ---------------------
 
 With the module in place, the CLI is mostly argument handling. Node's built-in ``parseArgs`` is enough, and the options
-translate directly into a ``ParseWarcConfig``:
+map directly onto a ``ParseWarcConfig``:
 
 .. literalinclude:: ../../../examples/grpc/node/src/cli.ts
    :language: typescript
    :start-after: // [start-args]
    :end-before: // [end-args]
 
-Without ``--titles`` we don't look at payloads at all, so we tell the server not to send them. That turns the stream
-into metadata only, which is many times smaller. With ``--titles`` we need the HTML, so we ask for payloads and for
-``AUTO_DECODE_ALL``, so that gzip- or brotli-compressed pages arrive decompressed.
+Without ``--titles`` we don't need payloads, so we tell the server not to send them, which makes the stream far
+smaller. With ``--titles`` we need the HTML, so we ask for payloads with ``AUTO_DECODE_ALL``, which decompresses gzip
+and Brotli pages.
 
 The main loop prints each record and reports errors:
 
@@ -201,22 +183,21 @@ The main loop prints each record and reports errors:
    :start-after: // [start-main]
    :end-before: // [end-main]
 
-There are two kinds of failure, and they arrive in two different ways. Problems with a record come out of the generator
-as ``error`` events. A recoverable one means a record was skipped, a non-recoverable one means the archive is broken
-from that point on. Problems with the call itself, like an unreachable server or an exceeded deadline, are thrown as an
-exception with a numeric gRPC status ``code``. ``grpc.status`` maps that number back to a name like ``UNAVAILABLE``.
+Failures arrive in two ways. Problems with a record come out of the generator as ``error`` events: a recoverable one
+means a record was skipped, and a non-recoverable one means the archive is broken from that point on. Problems with the
+call itself, such as an unreachable server or an expired deadline, are thrown as an exception with a numeric gRPC
+status ``code``. ``grpc.status`` maps the number back to a name such as ``UNAVAILABLE``.
 
-Finally, the title is pulled out of the HTML with a regular expression, which is good enough for a summary, and decoded
-with the charset the server found in the HTTP headers:
+The title is taken from the HTML with a regular expression, which is good enough for a summary, and decoded with the
+charset the server found in the HTTP headers:
 
 .. literalinclude:: ../../../examples/grpc/node/src/cli.ts
    :language: typescript
    :start-after: // [start-describe]
    :end-before: // [end-describe]
 
-``TextDecoder`` in Node.js understands the legacy encodings that are everywhere in older crawls, such as
-``windows-1252`` and ``gb2312``. Notice that ``contentLength`` is printed as is: it's a string, for the reason we saw
-when connecting.
+Node's ``TextDecoder`` understands the legacy encodings common in older crawls, such as ``windows-1252`` and
+``gb2312``. If the server found no charset, we fall back to UTF-8.
 
 
 Running It
@@ -234,17 +215,16 @@ Running It
     ...
     16 records in 0.04 s
 
-The sample archive is a slice of a real Common Crawl file, spam included, so we're only showing a few lines.
-Titles are decoded with the charset from the HTTP headers when the server found one, and as UTF-8 otherwise.
+The sample is a slice of a real Common Crawl file, spam included, so only a few lines are shown.
 
-Because the input can be ``-``, the tool also works in a pipe. You can feed it a compressed archive straight from a
-download, and the server works out the compression:
+The input can be ``-``, so the tool also works in a pipe. You can feed it a compressed archive straight from a
+download, and the server detects the compression:
 
 .. code-block:: bash
 
     curl -s https://example.org/crawl/some-file.warc.gz | node src/cli.ts --types response -
 
-When things go wrong, you get a message and exit code 1:
+When something goes wrong, you get a message and exit code 1:
 
 .. code-block:: console
 
@@ -266,30 +246,26 @@ The tests in ``test/warc.test.ts`` use Node's built-in test runner and talk to a
 
     FASTWARC_SERVER=localhost:50061 npm test
 
-Most of them check the obvious: every compression gives the same 50 records, filters work, payloads arrive intact and
-the CLI prints what it should. Two of them check the parts that are easy to get wrong and hard to notice:
+Most of them check the basics: every compression gives the same 50 records, filters work, payloads arrive intact and
+the CLI prints what it should. Two check the mistakes that are easy to make and hard to notice:
 
-* *Stopping early cancels the call.* The test breaks out of the loop after the first record, forty times in a row. The
-  server has 32 parser slots by default, so if the ``finally`` block didn't cancel the call, the 33rd round would fail
-  with ``RESOURCE_EXHAUSTED``. We checked this by commenting out the ``call.cancel()``. The test fails exactly like
-  that.
-* *A slow reader slows down the upload.* The test streams a 40 MB archive and consumes the first 1,500 records slowly.
-  At that point, a correct client has read only part of the input. If you remove the ``'drain'`` handling, the test
-  fails because the whole file has already been read.
+* *Stopping early cancels the call.* The test breaks out of the loop after the first record, 40 times in a row. The
+  server has 32 parser slots by default, so without the cancel in ``finally``, the 33rd round fails with
+  ``RESOURCE_EXHAUSTED``.
+* *A slow reader slows down the upload.* The test streams a 40 MB archive and reads the first 1,500 records slowly. A
+  correct client has only read part of the file by then. Without the ``'drain'`` handling, the whole file has already
+  been read and the test fails.
 
-Tests like these are the reason to test against a real server instead of a mock. A mock would accept any amount of
-data instantly and never run out of slots, so both bugs would pass.
+We checked both by removing the code they protect and watching them fail. A mock server would accept any amount of
+data and never run out of slots, so neither bug would show up against one.
 
 
 Where to Go From Here
 ---------------------
 
-* **ParseArchive for small inputs.** For a single record or a small test file, ``client.parseArchive({config,
-  archive}, callback)`` is simpler: one request, one response, no stream handling.
-* **Deadlines.** ``parseWarc`` accepts a ``deadline`` option. For a long-running service, set one, so that a stalled
-  call can't hold a server slot forever.
+* **ParseArchive for small inputs.** For a single record or a small file, ``client.parseArchive({config, archive},
+  callback)`` is simpler: one request, one response.
+* **Deadlines.** ``parseWarc`` accepts a ``deadline`` option. Set one in a long-running service, so a stalled call
+  can't hold a server slot forever.
 * **Retries.** ``RESOURCE_EXHAUSTED`` (all slots busy) and ``UNAVAILABLE`` (server restarting) are worth retrying with
   a backoff, as long as you can read the input again from the start.
-* **Ahead-of-time code generation.** If you'd rather not load proto files at runtime, tools like ``ts-proto`` or
-  ``@bufbuild/protobuf`` generate TypeScript code from them instead. The protocol, and everything in this tutorial about
-  flow control and error handling, stays the same.

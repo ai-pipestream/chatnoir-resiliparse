@@ -1,7 +1,7 @@
 # warc-cdxj (Go)
 
-Builds a sorted CDXJ index for a WARC file with the help of fastwarc-grpc. The step-by-step explanation is in the
-Resiliparse manual, `docs/man/grpc/go.rst`.
+Builds a sorted CDXJ index of a WARC file using fastwarc-grpc. The tutorial in the Resiliparse manual,
+`docs/man/grpc/go.rst`, explains the code step by step.
 
 ```sh
 # 1. start the server (repository root)
@@ -15,6 +15,6 @@ go build -o warc-cdxj .
 `go test ./...` runs the end-to-end tests against the server. Set `FASTWARC_SERVER=host:port` if it isn't on
 `localhost:50061`.
 
-The generated gRPC code in `internal/fastwarcpb` is checked in, so building needs only Go (1.26, which the `go`
-command downloads by itself if yours is older). To regenerate it after a proto change, install `protoc`,
-`protoc-gen-go` and `protoc-gen-go-grpc` and run `go generate ./...`.
+Requires Go 1.26 or newer. An older `go` command downloads 1.26 by itself. The generated gRPC code in
+`internal/fastwarcpb` is checked in, so building needs nothing else. To regenerate it after a proto change, install
+`protoc`, `protoc-gen-go` and `protoc-gen-go-grpc`, then run `go generate ./...`.

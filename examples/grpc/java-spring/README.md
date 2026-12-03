@@ -1,8 +1,8 @@
 # WARC text pipeline (Java, Spring Boot)
 
-A Spring Boot service that streams a WARC upload through fastwarc-grpc's `ParseWarc` call, extracts each page's text
-with Apache Tika and detects its language with Apache OpenNLP. The step-by-step explanation is in the Resiliparse
-manual, `docs/man/grpc/java-spring.rst`.
+A Spring Boot service that streams a WARC upload through fastwarc-grpc's `ParseWarc` call, extracts the text of each
+page with Apache Tika and detects its language with Apache OpenNLP. The tutorial in the Resiliparse manual,
+`docs/man/grpc/java-spring.rst`, explains the code step by step.
 
 ```sh
 # 1. start the server (repository root)
@@ -19,5 +19,5 @@ curl -s -H 'Content-Type: application/octet-stream' \
 `mvn verify` runs the integration tests against the server. Set `FASTWARC_TARGET=static://host:port` if it isn't on
 `localhost:50061`.
 
-Requires JDK 21+ and Maven 3.9. The proto files are compiled from `../../../fastwarc-grpc/proto`, so build inside a
-clone of the repository.
+Requires JDK 21 or newer and Maven 3.9. The proto files are compiled from `../../../fastwarc-grpc/proto`, so build
+inside a clone of the repository.

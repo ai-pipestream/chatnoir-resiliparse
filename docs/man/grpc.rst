@@ -3,31 +3,28 @@
 FastWARC gRPC Service
 =====================
 
-FastWARC is written in Rust and has bindings for Python. If your code is in either language, use the library directly;
-it is the fastest way to read a WARC and there is nothing in between to go wrong. Everyone else, which in practice means
-Java, JavaScript, Go, C# and friends, has two options: write their own WARC parser, or talk to FastWARC over the
-network. The ``fastwarc-grpc`` server is the second option. It wraps the same parser in a `gRPC <https://grpc.io>`__
-service, so any language with a gRPC library can send it archive bytes and get parsed records back.
+FastWARC is written in Rust and has Python bindings. If you work in either language, use the library directly. For
+anything else, such as Java, JavaScript, Go or C#, there is ``fastwarc-grpc``: a server that wraps the same parser in a
+`gRPC <https://grpc.io>`__ service. Any language with a gRPC library can send it archive bytes and get parsed records
+back.
 
-This page explains how the service works and what to watch out for when you write a client. The tutorials at the end
-then build complete, tested clients:
+This page explains how the service works and what a client has to get right. Three tutorials at the end build complete,
+tested clients. You don't need to know gRPC already. If you have used a REST API and know roughly what a WARC record
+looks like, you can follow along.
 
 .. toctree::
-   :maxdepth: 1
+   :hidden:
 
    grpc/java-spring
    grpc/node
    grpc/go
 
-You don't need to know gRPC already. If you have used a REST API and know roughly what a WARC record looks like, you
-have everything you need.
-
 
 Running the Server
 ------------------
 
-The server is a single binary built from the ``fastwarc-grpc`` crate. Building it needs Rust and the protobuf compiler
-``protoc`` (``apt install protobuf-compiler`` on Debian and Ubuntu, ``brew install protobuf`` on macOS):
+The server is a single binary. Building it needs Rust and the protobuf compiler ``protoc`` (``apt install
+protobuf-compiler`` on Debian and Ubuntu, ``brew install protobuf`` on macOS):
 
 .. code-block:: bash
 
@@ -36,11 +33,11 @@ The server is a single binary built from the ``fastwarc-grpc`` crate. Building i
     cargo build --release -p fastwarc-grpc
     ./target/release/fastwarc-grpc
 
-You should see one line telling you where it listens::
+It prints one line saying where it listens::
 
     fastwarc-grpc listening on [::]:50061 (http2 stream 16 MiB, connection 32 MiB, local files disabled)
 
-Everything else is configured through environment variables:
+Everything else is set through environment variables:
 
 .. list-table::
    :header-rows: 1
@@ -52,24 +49,24 @@ Everything else is configured through environment variables:
      - Listen address. Defaults to ``[::]:50061``. Also takes a Unix socket as ``unix:///run/fastwarc.sock`` or a plain
        absolute path.
    * - ``FASTWARC_GRPC_MAX_CONCURRENT_PARSERS``
-     - How many archives may be parsed at the same time. Defaults to 32. Calls beyond the limit fail straight away with
-       ``RESOURCE_EXHAUSTED``; they are not queued.
+     - How many archives may be parsed at once. Defaults to 32. Calls beyond the limit fail straight away with
+       ``RESOURCE_EXHAUSTED``. They are not queued.
    * - ``FASTWARC_GRPC_ALLOW_LOCAL_FILES``
      - Set to ``1`` to let clients name a file on the server instead of uploading it. See `Reading Files on the
        Server`_.
    * - ``FASTWARC_GRPC_LOCAL_FILE_ROOT``
      - The only directory such files may come from. Required when local files are allowed.
 
-The server stops cleanly on ``SIGINT`` or ``SIGTERM``. There is no TLS and no authentication. Run it on a private
-network, a Unix socket, or behind a proxy that adds both.
+The server shuts down cleanly on ``SIGINT`` or ``SIGTERM``. It has no TLS and no authentication, so run it on a
+private network, on a Unix socket, or behind a proxy that adds both.
 
 
 Saying Hello With grpcurl
 -------------------------
 
-Before writing any code, it's worth poking the server with `grpcurl <https://github.com/fullstorydev/grpcurl>`__, which
-is to gRPC what ``curl`` is to HTTP. The server supports *reflection*, so grpcurl can ask it which services exist
-without you pointing it at any ``.proto`` files:
+Before writing any code, try the server with `grpcurl <https://github.com/fullstorydev/grpcurl>`__, which is to gRPC
+what ``curl`` is to HTTP. The server supports *reflection*, so grpcurl can ask it which services exist without being
+given the ``.proto`` files:
 
 .. code-block:: console
 
@@ -77,10 +74,10 @@ without you pointing it at any ``.proto`` files:
     fastwarc.v1.WarcService
     grpc.reflection.v1.ServerReflection
 
-``-plaintext`` is needed because the server doesn't speak TLS. ``grpcurl ... describe fastwarc.v1.WarcService`` prints
-the two calls the service offers, ``ParseArchive`` and ``ParseWarc``. Let's call the simpler one. It takes an entire
-archive in a single message. grpcurl speaks JSON, where binary fields are written in Base64, so we encode the file
-first. We also ask for response records only, and leave out headers and payloads to keep the output short:
+``-plaintext`` is needed because the server doesn't use TLS. The service has two calls, ``ParseArchive`` and
+``ParseWarc``. ``ParseArchive`` is the simpler one: it takes a whole archive in a single message. grpcurl speaks JSON,
+where binary fields are Base64, so we encode the file first. To keep the output short, we ask for response records only
+and leave out headers and payloads:
 
 .. code-block:: bash
 
@@ -101,46 +98,44 @@ first. We also ask for response records only, and leave out headers and payloads
             "isHttp": true,
             "httpParsed": true,
             "httpContentType": "text/html",
-            "recordId": "\u003curn:uuid:c4c112a5-3503-4483-abf8-51a0dd86dd53\u003e",
+            "recordId": "<urn:uuid:c4c112a5-3503-4483-abf8-51a0dd86dd53>",
             "recordDate": "2020-08-08T17:27:41Z"
           }
         }
       ]
     }
 
-The real output goes on with the other 15 records. A few things are worth noticing already. The server worked out on its own that the file is gzip-compressed; it does the
-same for Zstandard and LZ4. It also parsed the HTTP response inside the WARC record, which is why the record knows its
-``httpContentType``. And ``streamPos`` is 940, a position in the *compressed* bytes we sent, because those are the only
-bytes the client knows about. If you keep the original file, you can seek straight back to that record later.
+The real output continues with 15 more records. Three things are worth noticing. The server detected the gzip
+compression by itself, and it does the same for Zstandard and LZ4. It parsed the HTTP response inside the record, which
+is where ``httpContentType`` comes from. And ``streamPos`` is 940, a position in the *compressed* bytes we sent, so you
+can later seek straight to this record in the original file.
 
-If you drop ``"includeHeaders": false``, you will see header names and values as Base64 strings, too. That is
-deliberate. WARC files are full of headers that aren't valid UTF-8, and FastWARC promises to give you exactly the bytes
-that were stored. A protobuf ``string`` would have to reject or mangle them, so headers are ``bytes`` and decoding is up
-to you. The tutorials show how.
+With headers included, their names and values also come out as Base64. That is on purpose. WARC files are full of
+headers that aren't valid UTF-8, and FastWARC gives you exactly the bytes that were stored. So headers are ``bytes``
+rather than ``string``, and decoding them is up to the client. The tutorials show how.
 
 
 Two Ways to Parse
 -----------------
 
-The service has two calls, and choosing between them comes down to size.
+Which call to use depends on size.
 
-``ParseArchive`` is a plain request and response. You send the whole archive, you get back every record with its full
-payload. It is the easiest call to use from any language, but everything has to fit in one gRPC message. The server
-accepts messages up to 16 MiB and caps the decoded response at 16 MiB as well, failing with ``RESOURCE_EXHAUSTED`` if an
-archive expands beyond that. Many gRPC clients refuse anything over 4 MiB unless you raise their limit. Use it for
-single records, test fixtures and small files.
+``ParseArchive`` is a plain request and response: you send the whole archive and get back every record with its full
+payload. It is the easiest call to use, but everything has to fit in one gRPC message. The server accepts up to 16 MiB
+and fails with ``RESOURCE_EXHAUSTED`` if the decoded response would be larger than that. Many gRPC clients also refuse
+messages over 4 MiB unless you raise their limit. Use it for single records, test fixtures and small files.
 
-``ParseWarc`` streams in both directions at once. You upload the archive in chunks of any size while the server sends
-records back as soon as it has parsed them. Memory stays flat no matter how large the archive is, and you start getting
-results before the upload has finished. A single Common Crawl WARC file is about 1 GiB compressed, so this is the call
-you'll use for real work, and the one the tutorials concentrate on.
+``ParseWarc`` streams in both directions at once. You upload the archive in chunks while the server sends records back
+as soon as it has parsed them. Memory use stays flat however large the archive is, and results start arriving before
+the upload has finished. A Common Crawl WARC file is about 1 GiB compressed, so this is the call for real work, and the
+one the tutorials use.
 
 
 How a ParseWarc Stream Works
 ----------------------------
 
-Before the details, here is the whole conversation for a small archive with two records. Note that the two directions
-overlap: results for the first record come back while the client is still uploading the rest of the file.
+Here is a whole call for a small archive with two records. The two directions overlap: results for the first record
+come back while the client is still uploading.
 
 .. mermaid::
 
@@ -165,31 +160,30 @@ overlap: results for the first record come back while the client is still upload
 What you send
 ^^^^^^^^^^^^^
 
-The first message on the stream must carry a ``config``; every later message must carry a ``chunk`` of archive bytes.
-Chunk boundaries don't matter. The server glues the chunks back together in order and doesn't care whether a record
-or a gzip member straddles two of them. When the archive is complete, you close your side of the stream (in gRPC terms,
-you *half-close* it). Sending a second config, or a chunk before the config, fails the call with ``INVALID_ARGUMENT``.
+The first message must carry a ``config``. Every message after that carries a ``chunk`` of archive bytes. Chunks can be
+any size: the server joins them in order, and it doesn't matter if a record or a gzip member is split across two. When
+the archive is complete, you close your side of the stream, which gRPC calls a *half-close*. Sending a second config,
+or a chunk before the config, fails the call with ``INVALID_ARGUMENT``.
 
 What you get back
 ^^^^^^^^^^^^^^^^^
 
-A record doesn't arrive as one message, because a record can be far bigger than a sensible message. Instead it is a
-small sequence of events:
+A record can be far bigger than a sensible message, so it arrives as a short sequence of events:
 
 ``record_start``
-    Opens a record and carries all of its metadata: the record type, the WARC headers, the HTTP status line and headers
-    if it's an HTTP record, the content length, and a few fields that are already parsed for you, such as
-    ``record_id``, ``record_date``, ``http_content_type`` and ``http_charset``.
+    Opens a record and carries its metadata: the record type, the WARC headers, the HTTP status line and headers for
+    HTTP records, the content length, and some ready-parsed fields such as ``record_id``, ``record_date``,
+    ``http_content_type`` and ``http_charset``.
 
 ``payload_chunk`` (zero or more)
-    A slice of the record body with its ``offset`` into the body. By default each is at most 64 KiB
+    A slice of the record body, with its ``offset`` into the body. Each is at most 64 KiB by default
     (``payload_chunk_size``).
 
 ``record_end``
-    Closes the record and tells you how many payload bytes were sent.
+    Closes the record and says how many payload bytes were sent.
 
-Here is the start of a real stream, captured with grpcurl and a payload chunk size of 16 KiB (the ``data`` fields are
-left out):
+This is the start of a real stream, captured with grpcurl and a payload chunk size of 16 KiB (``data`` fields left
+out):
 
 .. code-block:: text
 
@@ -200,31 +194,30 @@ left out):
     recordEnd     payloadLength=36331
     recordStart   ...  (the next record)
 
-Events for different records never interleave, so a client only has to remember one "current" record. If you set
-``response_batch_size``, several events are packed into one ``batch`` message to save per-message overhead. The order
-stays the same, so a client simply unpacks the batch and handles each item as if it had arrived alone. Batching helps
-when records are small and you have many of them; for most clients a batch size of 32 to 128 is a good place to start.
+Events for different records never interleave, so a client only has to track one record at a time. If you set
+``response_batch_size``, several events are packed into one ``batch`` message. The order stays the same, so the client
+unpacks the batch and handles each item as if it had arrived on its own. Batching pays off when there are many small
+records.
 
 When things go wrong
 ^^^^^^^^^^^^^^^^^^^^
 
-Web archives are messy, and the service separates problems with *a record* from problems with *the call*:
+Web archives are messy, so the service keeps problems with *a record* apart from problems with *the call*:
 
 ``record_error`` with ``recoverable: true``
-    One record was bad, typically a broken HTTP header inside an otherwise well-formed WARC record. The record is
-    skipped and the stream carries on with the next one. Log it and keep going.
+    One record was bad, typically a broken HTTP header inside a well-formed WARC record. That record is skipped and the
+    stream goes on. Log it and carry on.
 
 ``record_error`` with ``recoverable: false``
-    The WARC framing itself is broken, for example a garbled WARC header or a file that isn't a WARC at all. Nothing
-    after this point can be trusted, so the server ends the stream normally right after the error. If it happens in the
-    middle of a record's payload, you get the error and then a ``record_end`` for the half-sent record, so that a client
-    tracking the current record can tidy up.
+    The WARC structure itself is broken, for example a garbled WARC header or a file that isn't a WARC at all. Nothing
+    after this point can be trusted, so the server ends the stream right after the error. If this happens in the middle
+    of a payload, a ``record_end`` for the unfinished record follows the error, so the client can clean up.
 
 A gRPC status error
-    The call as a whole failed: the server was unreachable (``UNAVAILABLE``), you broke the protocol
-    (``INVALID_ARGUMENT``), all parser slots were busy (``RESOURCE_EXHAUSTED``), you asked for a file you may not read
-    (``PERMISSION_DENIED``) or someone cancelled. These arrive the way your gRPC library reports failed calls, usually
-    as an exception or an error callback, not as a message on the stream.
+    The call as a whole failed: the server was unreachable (``UNAVAILABLE``), the client broke the protocol
+    (``INVALID_ARGUMENT``), all parser slots were busy (``RESOURCE_EXHAUSTED``), the client asked for a file it may
+    not read (``PERMISSION_DENIED``), or the call was cancelled. Your gRPC library reports these as failed calls,
+    usually through an exception or an error callback, not as messages on the stream.
 
 .. mermaid::
 
@@ -237,36 +230,34 @@ A gRPC status error
         P -->|the call itself failed| G[gRPC status error]
         G --> GN[your library throws or calls its error callback]
 
-One case is easy to miss. If the archive simply *ends* in the middle of a record, because a download was cut short, the
-server sends what it has and closes that record with a ``record_end`` whose ``payload_length`` is smaller than you might
-expect. It does not send an error. If you have to know that a record is complete, request raw payloads
-(``decode_http_payload: AUTO_DECODE_NONE``) and compare ``payload_length`` with ``metadata.content_length``. With
-decoding turned on, the two legitimately differ.
+One case is easy to miss. If the archive *ends* in the middle of a record, for example because a download was cut
+short, the server sends what it has and closes the record with a ``record_end``. There is no error. If you need to know
+that a record is complete, request raw payloads (``decode_http_payload: AUTO_DECODE_NONE``) and check that
+``payload_length`` equals ``metadata.content_length``. With decoding on, the two can legitimately differ.
 
 Back-pressure
 ^^^^^^^^^^^^^
 
-gRPC streams have flow control built in. If your client reads responses slowly, the server stops parsing until you catch
-up. If the server is busy, your uploads stall until it has room. You get this for free as long as you work *with* your
-gRPC library: wait until the request stream is ready before writing more, and do your per-record work before asking for
-the next message. Most libraries give you a way to do both, and each tutorial shows the idiom for its language. A
-client that ignores flow control and pushes the whole archive into the request stream at once works fine on a 100 KiB
-test file and runs out of memory on a real one.
+gRPC streams have flow control built in. If your client reads slowly, the server pauses parsing until it catches up.
+If the server is busy, your uploads wait until it has room. You only get this if you work *with* your gRPC library:
+wait until the request stream is ready before writing more, and finish with one record before asking for the next.
+Each tutorial shows how to do both in its language. A client that pushes the whole archive into the stream at once
+works on a small test file and runs out of memory on a real one.
 
 Concurrency and stuck clients
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Each running call holds one of the server's parser slots (32 by default) until it finishes. A client that opens a
-stream and then goes quiet keeps holding its slot, and the server has no idle timeout for uploads. Give your calls a
-deadline, and cancel the call if your own input fails, instead of leaving it half-open. When the server is full, new
-calls fail immediately with ``RESOURCE_EXHAUSTED``. Retry those with a backoff.
+Each running call holds one of the server's parser slots until it finishes. The server has no idle timeout, so a
+client that opens a stream and then goes quiet keeps its slot. Give your calls a deadline, and cancel the call if your
+own input fails. When all slots are taken, new calls fail immediately with ``RESOURCE_EXHAUSTED``. Retry those with a
+backoff.
 
 
 Configuration
 -------------
 
-Both calls take the same ``ParseWarcConfig``. Every field has a sensible default, so an empty config (``{}``) parses
-everything. These are the options you'll reach for most often:
+Both calls take the same ``ParseWarcConfig``. Every field has a default, so an empty config (``{}``) parses everything.
+These are the options you'll use most:
 
 .. list-table::
    :header-rows: 1
@@ -278,18 +269,18 @@ everything. These are the options you'll reach for most often:
      - Only return these WARC record types, for example ``WARC_RECORD_TYPE_RESPONSE``. Empty means all types. Other
        records are skipped before any HTTP parsing, so they never produce errors.
    * - ``filters``
-     - Built-in predicates, all of which must match: ``BUILTIN_FILTER_IS_HTTP``, ``..._HAS_PAYLOAD_DIGEST`` and so on.
-       You can't send your own filter function over the wire, so anything more specific happens in your client.
+     - Built-in checks that must all match, such as ``BUILTIN_FILTER_IS_HTTP`` or ``..._HAS_PAYLOAD_DIGEST``. Anything
+       more specific has to happen in your client.
    * - ``min_content_length``, ``max_content_length``
      - Skip records whose body is smaller or larger than this.
    * - ``parse_http``
-     - Parse HTTP headers out of HTTP records. On by default. Turn it off to get the raw HTTP message as the payload.
+     - Parse the HTTP headers of HTTP records. On by default. Turn it off to get the raw HTTP message as the payload.
    * - ``decode_http_payload``
-     - Undo HTTP encodings. The default undoes chunked transfer encoding only. ``AUTO_DECODE_ALL`` also removes gzip,
-       deflate, brotli and zstd content encoding, which is what you want if you are going to read the text.
-       ``AUTO_DECODE_NONE`` gives you the body exactly as stored.
+     - Undo HTTP encodings. The default only undoes chunked transfer encoding. ``AUTO_DECODE_ALL`` also removes gzip,
+       deflate, Brotli and zstd content encoding, which is what you want for reading text. ``AUTO_DECODE_NONE`` gives
+       you the body exactly as stored.
    * - ``include_headers``, ``include_payload``
-     - Leave out the header blocks or the body. If you only need metadata, turning both off makes the stream tiny.
+     - Leave out the header blocks or the body. If you only need metadata, turn both off.
    * - ``verify_digests``
      - Skip records with a missing or wrong ``WARC-Block-Digest``.
    * - ``quirks_mode``
@@ -306,48 +297,47 @@ listed here.
 Reading Files on the Server
 ---------------------------
 
-Sometimes the archive is already on the machine running the service, and uploading it would just copy bytes over
-loopback. Start the server with local files enabled and a root directory:
+If the archive is already on the machine running the service, uploading it only copies bytes over loopback. Start the
+server with local files enabled and a root directory instead:
 
 .. code-block:: bash
 
     FASTWARC_GRPC_ALLOW_LOCAL_FILES=1 FASTWARC_GRPC_LOCAL_FILE_ROOT=/data/warcs ./target/release/fastwarc-grpc
 
-A client can then set ``archive_path`` in its ``ParseWarc`` config, either relative to the root or as an absolute path
-inside it. The server opens the file itself and ignores any chunks you send. Paths that escape the root, through ``..``
-or a symlink, fail with ``PERMISSION_DENIED``. Only turn this on if every client may read everything under that
-directory. ``ParseArchive`` never reads local files.
+A client then sets ``archive_path`` in its ``ParseWarc`` config, relative to the root or as an absolute path inside
+it. The server opens the file itself and ignores any chunks. Paths that leave the root, through ``..`` or a symlink,
+fail with ``PERMISSION_DENIED``. Only enable this if every client may read everything under the root.
+``ParseArchive`` never reads local files.
 
 
 Generating Client Code
 ----------------------
 
-gRPC clients are generated from the service's ``.proto`` files, which live in ``fastwarc-grpc/proto/``. There are two of
-them: ``fastwarc/v1/warc.proto`` describes records and headers, ``fastwarc/v1/warc_service.proto`` the service and its
-messages. Most languages have a plugin for their usual build tool that runs the protobuf compiler for you. The tutorials
-point that plugin straight at the repository's ``proto`` directory instead of copying the files, so the client is
-always built against the contract the server actually implements. If you vendor the files instead, copy both and keep
-the ``fastwarc/v1/`` directory structure, because one imports the other by that path.
+gRPC client code is generated from the service's two ``.proto`` files in ``fastwarc-grpc/proto/``:
+``fastwarc/v1/warc.proto`` describes records and headers, and ``fastwarc/v1/warc_service.proto`` the service and its
+messages. Most languages have a build plugin that runs the protobuf compiler for you. The tutorials point it straight
+at the repository's ``proto`` directory, so the client always matches the server. If you copy the files instead, copy
+both and keep the ``fastwarc/v1/`` directories, because one imports the other by that path.
 
-The proto files don't set language-specific options such as ``java_package`` or ``go_package``. Generated Java classes
-therefore end up in the package ``fastwarc.v1``, and other languages pick their own defaults. That's fine for a client,
-but don't be surprised by it.
+The proto files set no language-specific options such as ``java_package`` or ``go_package``. Generated Java classes
+therefore land in the package ``fastwarc.v1``, and other languages use their own defaults.
 
 
 Tutorials
 ---------
 
-Each tutorial builds a small but complete client, explains every part of it, and comes with tests that run against a
-live server. The full source is in the repository's ``examples/grpc`` directory.
+Each tutorial builds a small, complete client and explains every part of it. The code lives in the repository under
+``examples/grpc``, and every listing in the tutorials is taken from those files. Each example comes with tests that run
+against a live server.
 
 :doc:`grpc/java-spring`
-    A Spring Boot web service that accepts a WARC upload, streams it through ``ParseWarc``, extracts the text of every
-    page with Apache Tika, detects its language with Apache OpenNLP, and streams the results back as JSON lines.
+    A Spring Boot service that accepts a WARC upload, streams it through ``ParseWarc``, extracts the text of each page
+    with Apache Tika, detects its language with Apache OpenNLP, and returns the results as JSON lines.
 
 :doc:`grpc/node`
-    A TypeScript command-line tool that streams a WARC file from disk and prints a summary of every record, with proper
+    A TypeScript command-line tool that streams a WARC file from disk and prints a summary of each record, with
     back-pressure in both directions.
 
 :doc:`grpc/go`
     A Go program that builds a CDXJ index of a WARC file, the lookup format replay tools use, from record metadata
-    alone. The tests check every offset it writes against the real file.
+    alone.

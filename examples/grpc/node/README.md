@@ -1,7 +1,7 @@
 # warc-summary (Node.js, TypeScript)
 
 A command-line tool that streams a WARC file through fastwarc-grpc's `ParseWarc` call and prints one line per record.
-The step-by-step explanation is in the Resiliparse manual, `docs/man/grpc/node.rst`.
+The tutorial in the Resiliparse manual, `docs/man/grpc/node.rst`, explains the code step by step.
 
 ```sh
 # 1. start the server (repository root)
@@ -14,7 +14,7 @@ npm install
 node src/cli.ts --types response --titles ../../../test-data/warcfile.warc.gz
 ```
 
-`npm test` runs the end-to-end tests against the server, `npm run check` type-checks. Set
+`npm test` runs the end-to-end tests against the server, and `npm run check` type-checks. Set
 `FASTWARC_SERVER=host:port` if the server isn't on `localhost:50061`.
 
 Requires Node.js 22.18 or newer, which runs TypeScript files directly. The proto files are loaded from
