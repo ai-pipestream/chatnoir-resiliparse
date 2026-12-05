@@ -23,8 +23,18 @@ looks like, you can follow along.
 Running the Server
 ------------------
 
-The server is a single binary. Building it needs Rust and the protobuf compiler ``protoc`` (``apt install
-protobuf-compiler`` on Debian and Ubuntu, ``brew install protobuf`` on macOS):
+The server is a single binary called ``fastwarc-grpc``. It is published on `crates.io
+<https://crates.io/crates/fastwarc-grpc>`__ (version 2.1.0 at the time of writing). Building it needs Rust 1.91 or newer
+and the protobuf compiler ``protoc`` (``apt install protobuf-compiler`` on Debian and Ubuntu, ``brew install protobuf``
+on macOS). The quickest way to get the server is ``cargo install``, which builds it and puts it in ``~/.cargo/bin``:
+
+.. code-block:: bash
+
+    cargo install fastwarc-grpc
+    fastwarc-grpc
+
+To build from source instead, clone the repository. The tutorials need a clone anyway, for the proto files and the
+sample archives in ``test-data``:
 
 .. code-block:: bash
 
@@ -32,6 +42,9 @@ protobuf-compiler`` on Debian and Ubuntu, ``brew install protobuf`` on macOS):
     cd chatnoir-resiliparse
     cargo build --release -p fastwarc-grpc
     ./target/release/fastwarc-grpc
+
+The tutorials start the server with the second form. If you used ``cargo install``, run ``fastwarc-grpc`` wherever they
+say ``./target/release/fastwarc-grpc``.
 
 It prints one line saying where it listens::
 
@@ -60,6 +73,12 @@ Everything else is set through environment variables:
 The server shuts down cleanly on ``SIGINT`` or ``SIGTERM``. It has no TLS and no authentication, so run it on a
 private network, on a Unix socket, or behind a proxy that adds both.
 
+It also implements the standard gRPC health service, ``grpc.health.v1.Health``, which reports ``SERVING`` for the empty
+service name and for ``fastwarc.v1.WarcService``. Load balancers and orchestrators can use it for liveness and readiness
+probes. For example, Kubernetes can probe it with its built-in gRPC probe type. The health service is not part of the
+server's reflection data, so to call it from grpcurl you have to pass the standard `health.proto
+<https://github.com/grpc/grpc/blob/master/src/proto/grpc/health/v1/health.proto>`__ with ``-proto``.
+
 
 Saying Hello With grpcurl
 -------------------------
@@ -77,13 +96,15 @@ given the ``.proto`` files:
 ``-plaintext`` is needed because the server doesn't use TLS. The service has two calls, ``ParseArchive`` and
 ``ParseWarc``. ``ParseArchive`` is the simpler one: it takes a whole archive in a single message. grpcurl speaks JSON,
 where binary fields are Base64, so we encode the file first. To keep the output short, we ask for response records only
-and leave out headers and payloads:
+and leave out headers and payloads. The command is run from the root of the repository clone. It pipes the file
+through ``base64`` and ``tr -d '\n'`` rather than using ``base64 -w0``, because that way it works with both the GNU
+``base64`` on Linux and the one on macOS:
 
 .. code-block:: bash
 
     printf '{"config": {"recordTypes": ["WARC_RECORD_TYPE_RESPONSE"],
                         "includeHeaders": false, "includePayload": false},
-             "archive": "%s"}' "$(base64 -w0 test-data/warcfile.warc.gz)" \
+             "archive": "%s"}' "$(base64 < test-data/warcfile.warc.gz | tr -d '\n')" \
       | grpcurl -plaintext -d @ localhost:50061 fastwarc.v1.WarcService/ParseArchive
 
 .. code-block:: json
@@ -105,10 +126,15 @@ and leave out headers and payloads:
       ]
     }
 
-The real output continues with 15 more records. Three things are worth noticing. The server detected the gzip
+The real output continues with 15 more records. grpcurl writes ``<`` as ``\u003c`` inside strings, so a ``recordId`` may
+show up as ``\u003curn:uuid:...``, which is the same text. Three things are worth noticing. The server detected the gzip
 compression by itself, and it does the same for Zstandard and LZ4. It parsed the HTTP response inside the record, which
 is where ``httpContentType`` comes from. And ``streamPos`` is 940, a position in the *compressed* bytes we sent, so you
 can later seek straight to this record in the original file.
+
+grpcurl leaves out fields that hold their default value, such as ``false``, ``0`` and empty strings. A
+``recoverable: false`` in a ``record_error`` therefore does not appear in its output. Add ``-emit-defaults`` to see
+every field.
 
 With headers included, their names and values also come out as Base64. That is on purpose. WARC files are full of
 headers that aren't valid UTF-8, and FastWARC gives you exactly the bytes that were stored. So headers are ``bytes``
@@ -124,6 +150,13 @@ Which call to use depends on size.
 payload. It is the easiest call to use, but everything has to fit in one gRPC message. The server accepts up to 16 MiB
 and fails with ``RESOURCE_EXHAUSTED`` if the decoded response would be larger than that. Many gRPC clients also refuse
 messages over 4 MiB unless you raise their limit. Use it for single records, test fixtures and small files.
+
+Problems are reported inside the response, in an ``errors`` list next to ``records``. Each entry is the same
+``RecordError`` message the stream uses, with ``stream_pos``, ``recoverable`` and ``message``. A recoverable error means
+one record was skipped and parsing went on. A non-recoverable error ends parsing: the response then holds the records
+parsed before the problem plus that one error. The call itself still finishes with status ``OK``, so check ``errors``
+instead of waiting for a gRPC error. A request that sets ``archive_path`` fails with ``INVALID_ARGUMENT``, because
+``ParseArchive`` never reads files on the server.
 
 ``ParseWarc`` streams in both directions at once. You upload the archive in chunks while the server sends records back
 as soon as it has parsed them. Memory use stays flat however large the archive is, and results start arriving before
@@ -182,17 +215,18 @@ A record can be far bigger than a sensible message, so it arrives as a short seq
 ``record_end``
     Closes the record and says how many payload bytes were sent.
 
-This is the start of a real stream, captured with grpcurl and a payload chunk size of 16 KiB (``data`` fields left
-out):
+This is the start of a real stream for the gzip-compressed sample archive ``test-data/warcfile.warc.gz``, captured with
+grpcurl, asking for response records only and a payload chunk size of 16 KiB (``data`` fields left out):
 
 .. code-block:: text
 
-    recordStart   recordType=RESPONSE contentLength=36331 streamPos=1428 httpContentType=text/html
+    recordStart   recordType=RESPONSE contentLength=36331 streamPos=940 httpContentType=text/html
     payloadChunk  offset=0
     payloadChunk  offset=16384
     payloadChunk  offset=32768
     recordEnd     payloadLength=36331
-    recordStart   ...  (the next record)
+    recordStart   recordType=RESPONSE contentLength=104567 streamPos=12685 httpContentType=text/html
+    ...
 
 Events for different records never interleave, so a client only has to track one record at a time. If you set
 ``response_batch_size``, several events are packed into one ``batch`` message. The order stays the same, so the client
@@ -232,8 +266,16 @@ A gRPC status error
 
 One case is easy to miss. If the archive *ends* in the middle of a record, for example because a download was cut
 short, the server sends what it has and closes the record with a ``record_end``. There is no error. If you need to know
-that a record is complete, request raw payloads (``decode_http_payload: AUTO_DECODE_NONE``) and check that
-``payload_length`` equals ``metadata.content_length``. With decoding on, the two can legitimately differ.
+that a record is complete, ask for payloads (``include_payload: true``, which is the default) and raw bodies
+(``decode_http_payload: AUTO_DECODE_NONE``), and check that ``payload_length`` equals ``metadata.content_length``. With
+decoding on, the two can legitimately differ.
+
+The check only works while payloads are included. With ``include_payload: false`` the server skips the body and reports
+the length the record claims, so a cut-off record looks complete. There is no other signal on the stream in that mode.
+If you only want to find out whether the archive is intact, turn on ``verify_digests`` as well: a record that was cut
+off no longer matches its digest and is skipped without an error, so the number of records you receive comes out lower
+than expected. That only works for archives whose records carry a ``WARC-Block-Digest``, because records without one are
+skipped as well. Otherwise keep payloads on and discard the bytes in your client.
 
 Back-pressure
 ^^^^^^^^^^^^^
