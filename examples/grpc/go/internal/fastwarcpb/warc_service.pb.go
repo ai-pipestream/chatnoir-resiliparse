@@ -620,8 +620,10 @@ func (x *RecordEnd) GetPayloadLength() uint64 {
 // the aborted sequence.
 type RecordError struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// stream_pos is the byte offset in the source stream at which the failed
-	// record began. Zero when the iterator does not expose a position.
+	// stream_pos is the byte offset at which the failed record began, counted in
+	// the bytes the client sent (a position in the compressed data for
+	// compressed input, as for RecordMetadata.stream_pos). Zero when the
+	// iterator does not expose a position.
 	StreamPos uint64 `protobuf:"varint,1,opt,name=stream_pos,json=streamPos,proto3" json:"stream_pos,omitempty"`
 	// recoverable indicates whether parsing can continue after the error.
 	Recoverable bool `protobuf:"varint,2,opt,name=recoverable,proto3" json:"recoverable,omitempty"`
