@@ -9,15 +9,15 @@ page with Apache Tika and detects its language with Apache OpenNLP. The tutorial
 cargo build --release -p fastwarc-grpc && ./target/release/fastwarc-grpc
 
 # 2. run the app (this directory)
-mvn spring-boot:run
+./mvnw spring-boot:run
 
 # 3. send it an archive
 curl -s -H 'Content-Type: application/octet-stream' \
   --data-binary @../../../test-data/warcfile.warc.gz localhost:8080/analyze
 ```
 
-`mvn verify` runs the integration tests against the server. Set `FASTWARC_TARGET=static://host:port` if it isn't on
+`./mvnw verify` runs the integration tests against the server. Set `FASTWARC_TARGET=static://host:port` if it isn't on
 `localhost:50061`.
 
-Requires JDK 21 or newer and Maven 3.9. The proto files are compiled from `../../../fastwarc-grpc/proto`, so build
-inside a clone of the repository.
+Requires JDK 21 or newer. Maven is not needed: `./mvnw` (the Maven Wrapper) downloads Maven 3.9.16 on first use. The
+proto files are compiled from `../../../fastwarc-grpc/proto`, so build inside a clone of the repository.

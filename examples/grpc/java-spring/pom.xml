@@ -72,7 +72,7 @@
         <artifactId>spring-boot-maven-plugin</artifactId>
       </plugin>
       <!-- *IT tests talk to a running fastwarc-grpc server; run them with
-           "mvn verify". Plain "mvn test" doesn't need the server. -->
+           "./mvnw verify". Plain "./mvnw test" doesn't need the server. -->
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-failsafe-plugin</artifactId>

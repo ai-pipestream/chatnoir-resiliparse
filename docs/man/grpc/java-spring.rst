@@ -37,7 +37,9 @@ Read :ref:`grpc-manual` first. This tutorial assumes you know what ``record_star
 What You Need
 -------------
 
-* JDK 21 or newer and Maven 3.9.
+* JDK 21 or newer. You don't need to install Maven: the example contains the Maven Wrapper, so ``./mvnw`` downloads
+  Maven 3.9.16, the version we tested with, the first time you run it. (Debian's packaged Maven 3.9.9, for example, failed
+  to run the protobuf plugin used below, which is one reason to prefer the wrapper.)
 * A running ``fastwarc-grpc`` server on ``localhost:50061``, see :ref:`grpc-manual`.
 * A clone of the Resiliparse repository. The example compiles the proto files from it and uses its sample archives in
   the tests.
@@ -66,7 +68,7 @@ The other dependencies are ``spring-boot-starter-webmvc``, ``spring-boot-starter
 ``tika-parsers-standard-package`` and ``opennlp-tools``. The OpenNLP models are on Maven Central as well
 (``opennlp-models-langdetect`` and ``opennlp-models-sentdetect-en``), so there is nothing to download by hand.
 
-After ``mvn generate-sources``, the generated classes are in ``target/generated-sources/protobuf``, in the package
+After ``./mvnw generate-sources``, the generated classes are in ``target/generated-sources/protobuf``, in the package
 ``fastwarc.v1``. ``WarcServiceGrpc`` holds the client stubs, ``WarcServiceOuterClass`` the request and response
 messages, and ``Warc`` the record metadata.
 
@@ -95,6 +97,11 @@ Then we ask Spring for a stub on that channel:
 
 The *blocking* stub would be simpler, but it can't stream in both directions, and ``ParseWarc`` needs that. So we use
 ``WarcServiceStub``, the asynchronous one, which Spring registers as a bean.
+
+The ``@ImportGrpcClients`` annotation on the application class is what makes this work. It is part of Spring Boot's gRPC
+support and creates beans for generated client stubs. ``target = "fastwarc"`` says which channel from
+``application.yaml`` the stubs use, and ``types`` lists which stubs to create, here only ``WarcServiceStub``. After that
+the stub can be injected like any other bean, which is how ``WarcRecordStream`` receives it through its constructor.
 
 
 Talking to ParseWarc
@@ -193,7 +200,10 @@ values are raw ``bytes``, so we decode them ourselves:
 Choosing What to Parse
 ----------------------
 
-We only want web pages, so we tell the server to drop everything else:
+We only want web pages, so we tell the server to drop everything else. Two settings do this. ``record_types`` keeps only
+records of type ``response``. The built-in filter ``BUILTIN_FILTER_IS_HTTP`` additionally keeps only records whose
+content is an HTTP message, which leaves out ``response`` records for other protocols such as DNS or FTP. When you list
+several filters, a record has to pass all of them.
 
 .. literalinclude:: ../../../examples/grpc/java-spring/src/main/java/org/example/warcpipeline/AnalyzeController.java
    :language: java
@@ -250,6 +260,12 @@ The REST endpoint ties it together:
 per line (`NDJSON <https://github.com/ndjson/ndjson-spec>`__) and flush after each, so the client sees the first pages
 almost as soon as the upload starts.
 
+``StreamingResponseBody`` also changes how long the request may run. Spring MVC treats a response that is written while
+the request is still being read as an asynchronous request, and gives it a time limit. On Tomcat the default is 30
+seconds, after which the response is closed with HTTP 200 and no error line, so the client would simply receive fewer
+pages than the archive holds. ``application.yaml`` therefore sets ``spring.mvc.async.request-timeout`` to the same value
+as ``warc-pipeline.call-timeout``, 30 minutes.
+
 Errors end up in three places. A page Tika can't read becomes an error line, and the stream moves on. A
 ``record_error`` from the server also becomes an error line, and if it wasn't recoverable, the server ends the stream
 after it. A failure of the gRPC call itself is thrown from ``parse`` as a ``StatusRuntimeException``. By then we have
@@ -268,7 +284,7 @@ Start the server in one terminal and the application in another:
     ./target/release/fastwarc-grpc
 
     # in examples/grpc/java-spring
-    mvn spring-boot:run
+    ./mvnw spring-boot:run
 
 Then send it one of the sample archives. Two of the lines that come back:
 
@@ -289,8 +305,9 @@ If the server isn't running, you get a single error line instead:
 
     {"error":"gRPC UNAVAILABLE: io exception","recoverable":false}
 
-Large archives work the same way. In our test, a 40 MB archive with 4,800 pages went through a JVM with ``-Xmx512m``
-without trouble.
+Large archives work the same way. In our test, a 40 MB archive with 4,800 pages (the sample repeated 300 times) went
+through a JVM started with ``-Xmx512m`` without trouble. It took about 35 seconds on our test machine, and every
+page produced one output line.
 
 
 Testing Against the Real Server
@@ -298,12 +315,12 @@ Testing Against the Real Server
 
 The tests in ``src/test`` start the application on a random port, post the sample archives to it and check the
 results. They use a real ``fastwarc-grpc`` server, not a mock, so they are integration tests (``*IT``) and run with
-``mvn verify``:
+``./mvnw verify``:
 
 .. code-block:: bash
 
     # server running on localhost:50061, or set FASTWARC_TARGET=static://host:port
-    mvn verify
+    ./mvnw verify
 
 One test sends the same archive uncompressed and compressed with gzip, Zstandard and LZ4, and expects the same 16 pages
 each time. Another checks that the Dutch and German pages are detected correctly. A third sends something that isn't a
