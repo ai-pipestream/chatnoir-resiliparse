@@ -9,12 +9,19 @@ FastWARC gRPC service and prints one line per record:
 .. code-block:: console
 
     $ node src/cli.ts ../../../test-data/warcfile.warc.gz
+    type      st   content type                length  URL
     warcinfo  -    -                              501  -
     request   -    -                                0  http://003338.cn/l41/481397.html
     response  200  text/html                    36331  http://003338.cn/l41/481397.html
     metadata  -    -                              201  http://003338.cn/l41/481397.html
     ...
     50 records in 0.04 s
+
+The first line of the sample, with the column names, is not printed by the tool. We added it here so you can read the
+rest. The columns are the record type, the HTTP status code (``st``), the content type of the HTTP body, the content length in
+bytes, and the target URL of the record. A dash means the record has no value for that column: only HTTP records have a
+status and a content type, and the ``warcinfo`` record has no URL. The last line goes to standard error, so it does not
+end up in a file or pipe that you redirect standard output into.
 
 It is a small program, but it has to get the same things right as any real client: generating types from the proto
 files, uploading a file without loading it into memory, turning the stream of events back into records, and stopping
@@ -41,13 +48,17 @@ What You Need
 Setting Up the Project
 ----------------------
 
-We need two packages: ``@grpc/grpc-js``, the gRPC implementation for Node.js, and ``@grpc/proto-loader``, which reads
-``.proto`` files at runtime:
+The example already contains a ``package.json`` with every dependency pinned to the version we tested, and a
+``package-lock.json``. Inside ``examples/grpc/node``, install them with:
 
 .. code-block:: bash
 
-    npm install @grpc/grpc-js @grpc/proto-loader
-    npm install --save-dev typescript @types/node
+    npm install
+
+This installs two packages that the program uses: ``@grpc/grpc-js``, the gRPC implementation for Node.js, and
+``@grpc/proto-loader``, which reads ``.proto`` files at runtime. It also installs ``typescript`` and ``@types/node``,
+which are only needed for type checking. If you are starting a new project of your own instead, add the same packages
+with ``npm install @grpc/grpc-js @grpc/proto-loader`` and ``npm install --save-dev typescript @types/node``.
 
 Loading the proto files at runtime keeps the project simple: no ``protoc`` and no generated JavaScript. The catch is
 that a service loaded at runtime has no types. ``proto-loader`` comes with a second tool for that,
@@ -202,6 +213,11 @@ Node's ``TextDecoder`` understands the legacy encodings common in older crawls, 
 
 Running It
 ----------
+
+The tool takes a file name, or ``-`` for standard input, and three options. ``--server host:port`` sets the server
+address (default ``localhost:50061``, or the value of the ``FASTWARC_SERVER`` environment variable). ``--types`` takes a
+comma-separated list of record types such as ``response,request``. ``--titles`` also prints the title of each page, as an
+extra, last column in quotes.
 
 .. code-block:: console
 
