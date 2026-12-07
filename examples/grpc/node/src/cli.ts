@@ -56,17 +56,33 @@ const client = connect(flags.server!);
 // [start-main]
 let records = 0;
 let failed = false;
+// Where the last record the server could read begins.
+let lastGood: string | undefined;
 const started = performance.now();
+
+// Column names go to stderr, so piped output holds nothing but records.
+const columns = ['type'.padEnd(8), 'st'.padEnd(3), 'content type'.padEnd(24), 'length'.padStart(8), 'URL'];
+if (flags.titles) columns.push('title');
+console.error(columns.join('  '));
 
 try {
   for await (const event of parseWarc(client, input, config, { collectPayload: flags.titles })) {
     if (event.type === 'error') {
       const { recoverable, streamPos, message } = event.error;
-      console.error(`! ${recoverable ? 'skipped' : 'stopped at'} record at byte ${streamPos}: ${message}`);
-      failed ||= !recoverable;
+      if (recoverable) {
+        console.error(`! skipped record at byte ${streamPos}: ${message}`);
+        lastGood = streamPos;
+      } else {
+        // A framing error carries no position of its own (the server sends
+        // 0), so we say how far the readable part of the archive went.
+        const where = lastGood === undefined ? 'at the start of the input' : `after the record at byte ${lastGood}`;
+        console.error(`! stopped ${where}: ${message}`);
+        failed = true;
+      }
       continue;
     }
     records++;
+    lastGood = event.record.metadata.streamPos;
     console.log(describe(event.record));
   }
 } catch (error) {

@@ -153,6 +153,8 @@ public class WarcRecordStream {
                     if (finished.getCount() == 0) {
                         return false;
                     }
+                    // The timeout is only a safety net: should a wake-up ever
+                    // be missed, we look again after a tenth of a second.
                     readiness.wait(100);
                 }
             }

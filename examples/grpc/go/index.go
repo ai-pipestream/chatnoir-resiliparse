@@ -36,9 +36,9 @@ var indexedTypes = map[pb.WarcRecordType]bool{
 // ones we don't index, because the next record's position is how we learn
 // where the current one ends.
 func indexConfig() *pb.ParseWarcConfig {
-	noPayload := false
+	includePayload := false
 	return &pb.ParseWarcConfig{
-		IncludePayload:    &noPayload,
+		IncludePayload:    &includePayload,
 		ResponseBatchSize: 256,
 	}
 }
@@ -79,10 +79,13 @@ func Index(ctx context.Context, client pb.WarcServiceClient, archive io.Reader) 
 	var (
 		entries []Entry
 		pending *Entry // the last record we saw, still waiting for its length
+		last    uint64 // where the last record the server could read begins
+		seen    bool   // whether there was such a record at all
 	)
 	// boundary is called with the position of every record the server
 	// tells us about. It ends the pending one there.
 	boundary := func(pos uint64) {
+		last, seen = pos, true
 		if pending != nil {
 			pending.Length = pos - pending.Offset
 			entries = append(entries, *pending)
@@ -128,7 +131,13 @@ func Index(ctx context.Context, client pb.WarcServiceClient, archive io.Reader) 
 			case *pb.ParseWarcResponse_RecordError:
 				e := kind.RecordError
 				if !e.GetRecoverable() {
-					return nil, fmt.Errorf("archive is broken at byte %d: %s", e.GetStreamPos(), e.GetMessage())
+					// A framing error carries no position of its own (the
+					// server sends 0), so we say how far the readable part
+					// of the archive went.
+					if !seen {
+						return nil, fmt.Errorf("archive is broken at its start: %s", e.GetMessage())
+					}
+					return nil, fmt.Errorf("archive is broken after the record at byte %d: %s", last, e.GetMessage())
 				}
 				// A skipped record still takes up space in the file, so
 				// it's a boundary like any other.

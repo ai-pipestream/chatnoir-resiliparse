@@ -111,7 +111,10 @@ public class AnalyzeController {
         }
 
         static Problem of(RecordError e) {
-            return new Problem(e.getMessage(), null, e.getStreamPos(), e.getRecoverable());
+            // A recoverable error names the record it skipped. A framing
+            // error has no position: the server sends 0, which we leave out.
+            Long streamPos = e.getRecoverable() || e.getStreamPos() != 0 ? e.getStreamPos() : null;
+            return new Problem(e.getMessage(), null, streamPos, e.getRecoverable());
         }
 
         static Problem of(StatusRuntimeException e) {

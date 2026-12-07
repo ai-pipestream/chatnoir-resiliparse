@@ -125,8 +125,30 @@ func TestEveryCompressionIndexesTheSameCaptures(t *testing.T) {
 func TestBrokenArchiveIsAnError(t *testing.T) {
 	_, err := Index(context.Background(), client(t, envOr("FASTWARC_SERVER", "localhost:50061")),
 		strings.NewReader("this is not a WARC file\n"))
-	if err == nil || !strings.Contains(err.Error(), "Invalid WARC header") {
+	if err == nil || !strings.Contains(err.Error(), "broken at its start: Invalid WARC header") {
 		t.Fatalf("got %v, want an invalid header error", err)
+	}
+}
+
+func TestBrokenArchiveNamesTheLastGoodRecord(t *testing.T) {
+	data, err := os.ReadFile(testData + "warcfile.warc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Damage the start of the fourth record. The server reports a framing
+	// error without a position, so the error must name the third record.
+	starts := 0
+	for i := 0; i < len(data); i++ {
+		if bytes.HasPrefix(data[i:], []byte("WARC/1.0\r\nWARC-Type")) {
+			if starts++; starts == 4 {
+				data[i] = 'X'
+				break
+			}
+		}
+	}
+	_, err = Index(context.Background(), client(t, envOr("FASTWARC_SERVER", "localhost:50061")), bytes.NewReader(data))
+	if err == nil || !strings.Contains(err.Error(), "after the record at byte 1428: Invalid WARC header") {
+		t.Fatalf("got %v, want an error naming the record at byte 1428", err)
 	}
 }
 

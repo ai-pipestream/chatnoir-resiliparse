@@ -18,10 +18,10 @@ spring:
       enabled: false
   mvc:
     async:
-      # The response is written while the upload is still being read, which
-      # Spring MVC treats as an asynchronous request. Its default time limit
-      # (30 seconds on Tomcat) would cut a long archive off with a 200 status
-      # and no error line, so allow as long as the gRPC call itself may take.
+      # Spring MVC handles a StreamingResponseBody as an asynchronous request.
+      # Its default time limit (30 seconds on Tomcat) would cut a long archive
+      # off with a 200 status and no error line, so allow as long as the gRPC
+      # call itself may take.
       request-timeout: ${warc-pipeline.call-timeout}
 
 warc-pipeline:

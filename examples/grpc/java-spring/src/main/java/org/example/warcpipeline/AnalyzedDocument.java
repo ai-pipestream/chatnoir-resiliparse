@@ -15,7 +15,5 @@ public record AnalyzedDocument(
         String language,
         double languageConfidence,
         int characters,
-        Integer sentences,
-        String firstSentence,
         boolean truncated) {
 }

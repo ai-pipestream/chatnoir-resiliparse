@@ -6,8 +6,6 @@ import java.util.Objects;
 import opennlp.tools.langdetect.Language;
 import opennlp.tools.langdetect.LanguageDetectorModel;
 import opennlp.tools.langdetect.ThreadSafeLanguageDetectorME;
-import opennlp.tools.sentdetect.SentenceModel;
-import opennlp.tools.sentdetect.ThreadSafeSentenceDetectorME;
 import org.apache.tika.io.TikaInputStream;
 import org.apache.tika.metadata.HttpHeaders;
 import org.apache.tika.metadata.Metadata;
@@ -19,7 +17,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * Turns a record's payload into text with Apache Tika, then asks Apache
- * OpenNLP what language it is in and, for English, where the sentences are.
+ * OpenNLP what language it is in.
  */
 @Component
 public class TextAnalyzer {
@@ -30,17 +28,13 @@ public class TextAnalyzer {
 
     private final AutoDetectParser tika = new AutoDetectParser();
     private final ThreadSafeLanguageDetectorME languages;
-    private final ThreadSafeSentenceDetectorME englishSentences;
 
     // [start-models]
     public TextAnalyzer() throws IOException {
-        // Both models come from Maven Central as ordinary jars
-        // (opennlp-models-langdetect, opennlp-models-sentdetect-en), so they
-        // are just classpath resources.
+        // The model comes from Maven Central as an ordinary jar
+        // (opennlp-models-langdetect), so it is just a classpath resource.
         languages = new ThreadSafeLanguageDetectorME(
                 new LanguageDetectorModel(resource("/langdetect-183.bin")));
-        englishSentences = new ThreadSafeSentenceDetectorME(
-                new SentenceModel(resource("/opennlp-en-ud-ewt-sentence-1.3-2.5.4.bin")));
     }
     // [end-models]
 
@@ -65,19 +59,13 @@ public class TextAnalyzer {
         try (TikaInputStream in = TikaInputStream.get(page.payload())) {
             tika.parse(in, text, tikaMetadata, new ParseContext());
         }
-        // Tika keeps the page's layout whitespace. For language and sentence
-        // detection we want running text, so fold it into single spaces.
+        // Tika keeps the page's layout whitespace. For language detection
+        // we want running text, so fold it into single spaces.
         String body = text.toString().replaceAll("\\s+", " ").strip();
 
         Language language = body.isEmpty()
                 ? new Language("und", 0)
                 : languages.predictLanguage(body.substring(0, Math.min(body.length(), LANGDETECT_CHARS)));
-
-        // We only ship an English sentence model. For other languages, add the
-        // matching opennlp-models-sentdetect-xx jar and pick by language.
-        String[] sentences = "eng".equals(language.getLang())
-                ? englishSentences.sentDetect(body)
-                : new String[0];
 
         return new AnalyzedDocument(
                 page.targetUri().orElse(null),
@@ -87,8 +75,6 @@ public class TextAnalyzer {
                 language.getLang(),
                 language.getConfidence(),
                 body.length(),
-                "eng".equals(language.getLang()) ? sentences.length : null,
-                sentences.length > 0 ? sentences[0] : null,
                 page.truncated());
     }
     // [end-analyze]

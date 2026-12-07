@@ -7,6 +7,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createReadStream, readFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { after, describe, test } from 'node:test';
@@ -152,14 +155,36 @@ describe('warc-summary CLI', () => {
     const lines = stdout.trim().split('\n');
     assert.equal(lines.length, 16);
     assert.ok(lines.some((l) => l.includes('http://0900-hovenier.nl/gelderland/oosterbeek/') && l.includes('"Hovenier in Oosterbeek nodig?"')));
-    assert.match(stderr, /^16 records in /);
+    // stderr carries the column names and the summary, stdout only records.
+    assert.match(stderr, /^type +st +content type +length +URL +title\n16 records in /);
   });
 
   test('exits with 1 when the archive is broken', async () => {
     await assert.rejects(run(process.execPath, [CLI, '--server', SERVER, CLI]), (error: { code: number; stderr: string }) => {
       assert.equal(error.code, 1);
-      assert.match(error.stderr, /stopped at record at byte 0: Invalid WARC header/);
+      assert.match(error.stderr, /stopped at the start of the input: Invalid WARC header/);
       return true;
     });
+  });
+
+  test('says how far it got when the archive breaks half way', async () => {
+    // Damage the start of the fourth record. The server reports a framing
+    // error without a position, so the CLI names the last record it could read.
+    const archive = await readFile(TEST_DATA + 'warcfile.warc');
+    const fourth = archive.indexOf('WARC/1.0', archive.indexOf('WARC/1.0', archive.indexOf('WARC/1.0', 1) + 1) + 1);
+    archive.write('XARC', fourth);
+    const dir = await mkdtemp(join(tmpdir(), 'warc-summary-'));
+    const broken = join(dir, 'broken.warc');
+    await writeFile(broken, archive);
+    try {
+      await assert.rejects(run(process.execPath, [CLI, '--server', SERVER, broken]), (error: { code: number; stdout: string; stderr: string }) => {
+        assert.equal(error.code, 1);
+        assert.equal(error.stdout.trim().split('\n').length, 3);
+        assert.match(error.stderr, /stopped after the record at byte 1428: Invalid WARC header/);
+        return true;
+      });
+    } finally {
+      await rm(dir, { recursive: true });
+    }
   });
 });

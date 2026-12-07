@@ -73,12 +73,6 @@ class AnalyzeEndpointIT {
         JsonNode german = byUri(lines, "http://06.live-radsport.ch/fahrerstatistik_801/Anthony_Ravard.html");
         assertThat(german.get("contentType").asString()).contains("windows-1252");
         assertThat(german.get("language").asString()).isEqualTo("deu");
-
-        // Sentence counts only come with English text, the one sentence model we ship.
-        assertThat(lines).anySatisfy(line -> {
-            assertThat(line.get("language").asString()).isEqualTo("eng");
-            assertThat(line.get("sentences").asInt()).isPositive();
-        });
     }
 
     @Test
@@ -96,6 +90,8 @@ class AnalyzeEndpointIT {
         assertThat(lines).hasSize(1);
         assertThat(lines.getFirst().get("error").asString()).isEqualTo("Invalid WARC header");
         assertThat(lines.getFirst().get("recoverable").asBoolean()).isFalse();
+        // A framing error has no position, so the line must not claim byte 0.
+        assertThat(lines.getFirst().has("streamPos")).isFalse();
     }
 
     static JsonNode byUri(List<JsonNode> lines, String uri) {
