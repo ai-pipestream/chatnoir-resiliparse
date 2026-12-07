@@ -17,12 +17,6 @@ FastWARC gRPC service and prints one line per record:
     ...
     50 records in 0.04 s
 
-The first line of the sample, with the column names, is not printed by the tool. We added it here so you can read the
-rest. The columns are the record type, the HTTP status code (``st``), the content type of the HTTP body, the content length in
-bytes, and the target URL of the record. A dash means the record has no value for that column: only HTTP records have a
-status and a content type, and the ``warcinfo`` record has no URL. The last line goes to standard error, so it does not
-end up in a file or pipe that you redirect standard output into.
-
 It is a small program, but it has to get the same things right as any real client: generating types from the proto
 files, uploading a file without loading it into memory, turning the stream of events back into records, and stopping
 cleanly on errors or when the caller loses interest. The gRPC part is a reusable module, so the CLI itself is only a
@@ -67,14 +61,15 @@ an npm script:
 
 .. literalinclude:: ../../../examples/grpc/node/package.json
    :language: json
+   :class: wrap-lines
    :start-at: "scripts"
    :end-before: "dependencies"
 
 ``prepare`` runs after every ``npm install``, so the types are always there. ``-I`` points at the repository's proto
 directory, and the file name is relative to it, because ``warc_service.proto`` imports ``fastwarc/v1/warc.proto`` by
 that path. ``--importFileExtension=.ts`` makes the generated files import each other with a ``.ts`` extension, which
-Node needs to run them without a build step. The remaining flags control how protobuf values become JavaScript values.
-We come back to them in the next section.
+Node needs to run them without a build step. ``--longs``, ``--enums``, ``--defaults`` and ``--oneofs`` control how
+protobuf values become JavaScript values. We come back to them in the next section.
 
 
 Connecting
@@ -147,16 +142,16 @@ it had arrived alone, so the rest of the code doesn't care whether batching is o
 yields it to the caller. Because of ``oneofs: true``, TypeScript checks the case labels: a typo like ``'recordStrat'``
 is a compile error.
 
-The ``aborted`` flag handles one awkward case. When the server hits a fatal error in the middle of a payload, it sends
-the error and then a ``record_end`` for the unfinished record. We pass the error on and drop the half record.
+When the server hits a fatal error in the middle of a payload, it sends the error and then a ``record_end`` for the
+unfinished record. That is what ``aborted`` is for: we pass the error on and drop the half record.
 
 Flow control on the receiving side comes from how generators work. The generator is paused at ``yield`` until the
 caller asks for the next record. While it is paused, ``for await`` doesn't ask grpc-js for another message, so grpc-js
 stops reading from the network, the server's send window fills up, and the server stops parsing. A slow consumer slows
 down the whole chain, back to the file on disk, without any extra code.
 
-The ``finally`` block is easy to forget. If the caller stops early, with ``break`` or an exception, only the
-``finally`` block runs. We cancel the call there, so the server frees its parser slot straight away.
+Don't leave out the ``finally`` block. If the caller stops early, with ``break`` or an exception, it is the only code
+that still runs. We cancel the call there, so the server frees its parser slot straight away.
 
 
 Reading Headers
@@ -195,9 +190,10 @@ The main loop prints each record and reports errors:
    :end-before: // [end-main]
 
 Failures arrive in two ways. Problems with a record come out of the generator as ``error`` events: a recoverable one
-means a record was skipped, and a non-recoverable one means the archive is broken from that point on. Problems with the
-call itself, such as an unreachable server or an expired deadline, are thrown as an exception with a numeric gRPC
-status ``code``. ``grpc.status`` maps the number back to a name such as ``UNAVAILABLE``.
+means a record was skipped, and a non-recoverable one means the archive is broken from that point on. A non-recoverable
+error doesn't say where that point is, so the loop remembers where the last readable record starts and reports that
+instead. Problems with the call itself, such as an unreachable server or an expired deadline, are thrown as an
+exception with a numeric gRPC status ``code``. ``grpc.status`` maps the number back to a name such as ``UNAVAILABLE``.
 
 The title is taken from the HTML with a regular expression, which is good enough for a summary, and decoded with the
 charset the server found in the HTTP headers:
@@ -208,21 +204,23 @@ charset the server found in the HTTP headers:
    :end-before: // [end-describe]
 
 Node's ``TextDecoder`` understands the legacy encodings common in older crawls, such as ``windows-1252`` and
-``gb2312``. If the server found no charset, we fall back to UTF-8.
+``gb2312``. If the server found no charset, we fall back to UTF-8. That guess is often wrong: pages that only name
+their charset in a ``<meta>`` tag come out garbled, which is about a third of the sample. A real tool would look inside
+the HTML, as Tika does in the :ref:`Java tutorial <grpc-java-spring>`.
 
 
-Running It
-----------
+Trying It Out
+-------------
 
 The tool takes a file name, or ``-`` for standard input, and three options. ``--server host:port`` sets the server
 address (default ``localhost:50061``, or the value of the ``FASTWARC_SERVER`` environment variable). ``--types`` takes a
-comma-separated list of record types such as ``response,request``. ``--titles`` also prints the title of each page, as an
-extra, last column in quotes.
+comma-separated list of record types such as ``response,request``. ``--titles`` adds the title of each page as a last
+column, in quotes.
 
 .. code-block:: console
 
-    $ npm install
     $ node src/cli.ts --types response --titles ../../../test-data/warcfile.warc.gz
+    type      st   content type                length  URL  title
     ...
     response  200  text/html                    33402  http://06.live-radsport.ch/fahrerstatistik_801/Anthony_Ravard.html  ", , Fahrerstatistik"
     response  200  text/html                    36537  http://06.live-radsport.ch/tippspiel/stats_140_petzi.html  "Live-Radsport Tippspiel"
@@ -230,6 +228,11 @@ extra, last column in quotes.
     response  200  text/html                    15496  http://0900-hovenier.nl/gelderland/oosterbeek/  "Hovenier in Oosterbeek nodig?"
     ...
     16 records in 0.04 s
+
+The columns are the record type, the HTTP status code, the content type of the HTTP body, the content length in bytes
+and the target URL. A dash means the record has no value for that column: only HTTP records have a status and a
+content type, and a ``warcinfo`` record has no URL. The column names and the last line go to standard error, so a file
+or pipe that you send standard output to holds nothing but records.
 
 The sample is a slice of a real Common Crawl file, spam included, so only a few lines are shown.
 
@@ -244,12 +247,12 @@ When something goes wrong, you get a message and exit code 1:
 
 .. code-block:: console
 
-    $ node src/cli.ts --server localhost:59999 ../../../test-data/warcfile.warc.gz
+    $ node src/cli.ts --server localhost:59999 ../../../test-data/warcfile.warc.gz 2>&1 | tail -2
     gRPC UNAVAILABLE: No connection established. Last error: Error: connect ECONNREFUSED 127.0.0.1:59999. ...
     0 records in 0.02 s
 
-    $ echo "not a warc" | node src/cli.ts -
-    ! stopped at record at byte 0: Invalid WARC header
+    $ echo "not a warc" | node src/cli.ts - 2>&1 | tail -2
+    ! stopped at the start of the input: Invalid WARC header
     0 records in 0.02 s
 
 
@@ -263,12 +266,12 @@ The tests in ``test/warc.test.ts`` use Node's built-in test runner and talk to a
     FASTWARC_SERVER=localhost:50061 npm test
 
 Most of them check the basics: every compression gives the same 50 records, filters work, payloads arrive intact and
-the CLI prints what it should. Two check the mistakes that are easy to make and hard to notice:
+the CLI prints what it should. Two check for mistakes that pass every casual test:
 
 * *Stopping early cancels the call.* The test breaks out of the loop after the first record, 40 times in a row. The
   server has 32 parser slots by default, so without the cancel in ``finally``, the 33rd round fails with
   ``RESOURCE_EXHAUSTED``.
-* *A slow reader slows down the upload.* The test streams a 40 MB archive and reads the first 1,500 records slowly. A
+* *A slow reader slows down the upload.* The test streams a 39 MiB archive and reads the first 1,500 records slowly. A
   correct client has only read part of the file by then. Without the ``'drain'`` handling, the whole file has already
   been read and the test fails.
 

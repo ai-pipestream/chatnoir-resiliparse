@@ -8,6 +8,7 @@ A WARC file is a long sequence of records. To find the capture of a particular U
 CDXJ, with one line per capture:
 
 .. code-block:: text
+   :class: wrap-lines
 
     nl,0900-hovenier)/gelderland/oosterbeek/ 20200808180209 {"digest":"AG6ZHIM4D2EBJ73SLIQAAGSACKXF3ZN2","filename":"warcfile.warc.gz","length":"5831","mime":"text/html","offset":"125552","status":"200","url":"http://0900-hovenier.nl/gelderland/oosterbeek/"}
 
@@ -16,8 +17,8 @@ The line starts with the URL in a sortable form, then the capture time, then a J
 them, and you have that one record without reading the rest of the file.
 
 In this tutorial we write ``warc-cdxj``, a Go program that builds such an index with the FastWARC gRPC service. An
-index only needs record metadata, so the server can skip the payloads, and a gigabyte-sized archive produces only a
-few hundred kilobytes of responses.
+index only needs record metadata, so the server can skip the payloads. What comes back is about a kilobyte and a half
+per record for the sample archive, however large the records themselves are.
 
 Read :ref:`grpc-manual` first. This tutorial assumes you know what ``record_start``, ``payload_chunk`` and
 ``record_end`` are. The finished project is in ``examples/grpc/go``, and every listing below is taken from it.
@@ -45,6 +46,7 @@ Unlike the other tutorials, this one commits the generated code. A Go module sho
 .. literalinclude:: ../../../examples/grpc/go/internal/fastwarcpb/generate.go
    :language: go
    :tab-width: 4
+   :class: wrap-lines
 
 The command is long because ``protoc-gen-go`` needs to know which Go package each proto file belongs to. Normally the
 proto file says so with ``option go_package``, but FastWARC's proto files don't contain language-specific options. So
@@ -61,6 +63,30 @@ To regenerate, install ``protoc`` and the two plugins, then run ``go generate``:
 
 ``warc.pb.go`` and ``warc_service.pb.go`` contain the message types, and ``warc_service_grpc.pb.go`` the client. Being
 under ``internal/``, they can't be imported by other modules, which suits a program.
+
+
+Connecting
+----------
+
+``run`` in ``main.go`` is the program in outline: connect, open the file, index it, write the result. ``Index`` and
+``WriteCDXJ`` are what the rest of this page builds.
+
+.. literalinclude:: ../../../examples/grpc/go/main.go
+   :language: go
+   :start-after: // [start-run]
+   :end-before: // [end-run]
+   :tab-width: 4
+
+``grpc.NewClient`` only prepares the connection. Nothing is dialled until the first call, so a wrong address shows up
+there, as an ``Unavailable`` error. The credentials are called "insecure" because they mean plaintext, which is what
+the server speaks.
+
+gRPC-Go rejects incoming messages larger than 4 MiB unless told otherwise. We are going to ask the server for batches
+of 256 events. Such a batch is normally a few hundred kilobytes, but WARC headers can be any size, so we allow 16 MiB.
+
+The context carries a deadline, 30 minutes unless ``-timeout`` says otherwise. gRPC passes it on to the server, and
+when it expires both sides give up and the call fails with ``DeadlineExceeded``. Without a deadline, a call that hangs
+would keep its parser slot on the server until somebody noticed.
 
 
 How the Index Is Built
@@ -81,8 +107,9 @@ These are the records around the Dutch capture from the top of this page. We onl
 metadata record after it gives us its length: 131,383 - 125,552 = 5,831 bytes.
 
 ``stream_pos`` counts the bytes *we* sent, so for a gzip file it is a position in the compressed file, which is what an
-index needs. WARC files are compressed one record per gzip member, so the range from one ``stream_pos`` to the next is
-a gzip member that can be decompressed on its own.
+index needs. By convention, a WARC file is compressed one record per gzip member, so the range from one ``stream_pos``
+to the next is a gzip member that can be decompressed on its own. An archive that was gzipped in one piece has no such
+ranges, so an index can't give random access to it.
 
 This means we need to see *every* record, not just the ones we index. If the server filtered out request and metadata
 records, we would lose the boundaries between them. So the config asks for all records, but no payloads:
@@ -105,11 +132,11 @@ Sending and Receiving at the Same Time
 .. mermaid::
 
     flowchart LR
-        F[(archive file)] --> UP[upload goroutine]
-        UP -- "Send: config, then chunks, then CloseSend" --> S[(fastwarc-grpc)]
-        S -- "Recv: record events" --> RX["Index (receiving loop)"]
+        F[(archive file)] --> UP[upload<br/>goroutine]
+        UP -- "Send: config,<br/>chunks, CloseSend" --> S[(fastwarc-grpc)]
+        S -- "Recv: events" --> RX["Index<br/>(receiving loop)"]
         RX --> E[index entries]
-        UP -. "cancel() if reading the file fails" .-> S
+        UP -. "cancel() if the<br/>file can't be read" .-> S
 
 .. literalinclude:: ../../../examples/grpc/go/index.go
    :language: go
@@ -126,7 +153,7 @@ The context is cancelled in two places. ``defer cancel()`` cancels the call howe
 unblocks the upload goroutine if it is stuck in ``Send``. And the upload goroutine cancels it when it can't read the
 input, because otherwise the server would wait for the rest of the archive and keep its parser slot.
 
-The upload
+The Upload
 ^^^^^^^^^^
 
 .. literalinclude:: ../../../examples/grpc/go/index.go
@@ -145,7 +172,7 @@ archive, only comes from ``Recv``. So the upload stops quietly and leaves the er
 We also count the bytes we send. The total is the file size, which we need for the length of the last record, and it
 works for input we can't ``Stat``, such as a pipe.
 
-The receiving loop
+The Receiving Loop
 ^^^^^^^^^^^^^^^^^^
 
 .. literalinclude:: ../../../examples/grpc/go/index.go
@@ -160,9 +187,14 @@ protobuf ``oneof`` as an interface with one wrapper type per member.
 
 ``boundary`` implements the idea from above. A recoverable ``record_error`` is also a boundary, because the record the
 server couldn't parse still takes up bytes in the file. Without it, the record before would claim those bytes. A
-non-recoverable error means the file is broken from there on, and half an index is worse than none, so we fail.
+non-recoverable error means the file is broken from there on, and half an index is worse than none, so we fail. The
+error has no position of its own, so the message names the last record the server could read.
 
-Building an entry
+One kind of damage gets past this loop. If the archive ends in the middle of its last record, the server reports
+nothing when payloads are off, and the index gets an entry for a record that isn't all there. :ref:`grpc-errors` in the
+manual explains why, and how to check an archive you don't trust.
+
+Building an Entry
 ^^^^^^^^^^^^^^^^^
 
 .. literalinclude:: ../../../examples/grpc/go/index.go
@@ -216,11 +248,19 @@ cut out the bytes it points to, and decompress them:
     WARC-Date: 2020-08-08T18:02:09Z
     WARC-Record-ID: <urn:uuid:2be52b4e-8dbf-4d7e-8050-990fcfdeab0b>
 
-``tail -c +N`` counts from 1, hence 125,553 for offset 125,552. That is the right record, and ``gunzip`` doesn't
-complain about trailing data, so the length is right too.
+``tail -c +N`` counts from 1, hence 125,553 for offset 125,552. That is the right record. It doesn't prove the length,
+though, because ``head -4`` stops ``gunzip`` long before the end. For that, let it read everything:
 
-Indexing is fast because the server only sends metadata. In our test, a 40 MB archive (300 copies of the sample) with
-4,800 captures took under half a second.
+.. code-block:: console
+
+    $ tail -c +125553 ../../../test-data/warcfile.warc.gz | head -c 5831 | gunzip > /dev/null && echo ok
+    ok
+
+A length that is too short or too long ends in the middle of a gzip member, and ``gunzip`` fails with "unexpected end
+of file".
+
+Indexing is fast because the server only sends metadata. In our test, a 39 MiB archive (300 copies of the sample) with
+4,800 captures took a third of a second on a four-core virtual machine.
 
 Errors look like this:
 
@@ -229,7 +269,7 @@ Errors look like this:
     $ ./warc-cdxj -server localhost:1 ../../../test-data/warcfile.warc.gz
     warc-cdxj: rpc error: code = Unavailable desc = connection error: ...
     $ echo junk > junk.warc && ./warc-cdxj junk.warc
-    warc-cdxj: archive is broken at byte 0: Invalid WARC header
+    warc-cdxj: archive is broken at its start: Invalid WARC header
 
 
 Testing Against the Real Server
@@ -251,6 +291,9 @@ gzip, Zstandard and LZ4, and expects the same captures each time.
 the download error back quickly. Without the ``cancel()`` in the upload goroutine, the test hangs until its 10-second
 deadline and fails. That hang is the stuck parser slot the cancel prevents.
 
+Two more tests break an archive on purpose, once in its first record and once half way through, and check that the
+error says how far the readable part went.
+
 
 Where to Go From Here
 ---------------------
@@ -260,3 +303,7 @@ Where to Go From Here
 * **Files on the server.** If the WARC files are on the gRPC server's machine, enable local files there and set
   ``ArchivePath`` in the config instead of uploading. Since nothing is uploaded, you then need the file size from
   somewhere else for the last record.
+* **Retries.** Indexing changes nothing on the server, so a call that fails with ``Unavailable`` or
+  ``ResourceExhausted`` can be run again from the start of the file. Wait a little longer before each attempt.
+* **A deadline that fits.** Thirty minutes is a guess. If you know how large your files are, set ``-timeout`` to match,
+  so a call that hangs gives up sooner.
