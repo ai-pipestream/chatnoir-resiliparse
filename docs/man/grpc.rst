@@ -25,12 +25,12 @@ Running the Server
 
 The server is a single binary called ``fastwarc-grpc``. Building it needs Rust 1.91 or newer and the protobuf compiler
 ``protoc`` (``apt install protobuf-compiler`` on Debian and Ubuntu, ``brew install protobuf`` on macOS). Clone the
-tutorial branch and build the server from there. The tutorials need the clone anyway, for the proto files and the sample
+repository and build the server from there. The tutorials need the clone anyway, for the proto files and the sample
 archives in ``test-data``:
 
 .. code-block:: bash
 
-    git clone --branch claude/grpc-tutorials https://github.com/ai-pipestream/chatnoir-resiliparse.git
+    git clone https://github.com/chatnoir-eu/chatnoir-resiliparse.git
     cd chatnoir-resiliparse
     cargo build --release -p fastwarc-grpc
     ./target/release/fastwarc-grpc
@@ -88,11 +88,15 @@ given the ``.proto`` files:
 
     $ grpcurl -plaintext localhost:50061 list
     fastwarc.v1.WarcService
+    grpc.health.v1.Health
     grpc.reflection.v1.ServerReflection
+    $ grpcurl -plaintext localhost:50061 grpc.health.v1.Health/Check
+    {
+      "status": "SERVING"
+    }
 
-``-plaintext`` is needed because the server doesn't use TLS. The health service is missing from the list because it is
-not part of the reflection data. To call it, give grpcurl the standard `health.proto
-<https://github.com/grpc/grpc/blob/master/src/proto/grpc/health/v1/health.proto>`__ with ``-proto``.
+``-plaintext`` is needed because the server doesn't use TLS. The second command calls the health service, the same
+call a readiness probe makes.
 
 The service has two calls, ``ParseArchive`` and ``ParseWarc``. ``ParseArchive`` is the simpler one: it takes a whole
 archive in a single message. grpcurl speaks JSON, where binary fields are Base64, so we encode the file first. To keep
@@ -262,8 +266,8 @@ Web archives are messy, so the service keeps problems with *a record* apart from
        ``stream_pos`` says where it starts.
      - Log it. The stream goes on with the next record.
    * - ``record_error`` with ``recoverable: false``
-     - The WARC structure itself is broken, for example a damaged record header or a file that isn't a WARC at all.
-       Nothing after this point can be trusted.
+     - The archive is broken from here on: a damaged record header, a file that isn't a WARC at all, or input that
+       ends in the middle of a record's payload. Nothing after this point can be trusted.
      - Stop. The server ends the stream right after the error, with status ``OK``.
    * - A gRPC status error
      - The call as a whole failed: the server was unreachable (``UNAVAILABLE``), the client broke the protocol
@@ -273,22 +277,26 @@ Web archives are messy, so the service keeps problems with *a record* apart from
      - Your gRPC library reports it as a failed call, usually through an exception or an error callback, not as a
        message on the stream.
 
-A client has to know two more things about the non-recoverable error. If it happens in the middle of a payload, a
-``record_end`` for the unfinished record follows the error, so the client can clean up. And when it is the record
-structure that broke, the error has no position: its ``stream_pos`` is 0, wherever in the archive the damage is. To
-report where an archive breaks, remember the ``stream_pos`` of the last record you received, as the tutorials do.
-grpcurl doesn't show ``recoverable: false`` at all, because ``false`` is a default value.
+A client has to know two more things about the non-recoverable error. If it happens in the middle of a payload, it
+carries that record's ``stream_pos``, and a ``record_end`` for the unfinished record follows it, so the client can
+clean up. When it is the record structure that broke, the error has no position: its ``stream_pos`` is 0, wherever in
+the archive the damage is. To report where an archive breaks, remember the ``stream_pos`` of the last record you
+received, as the tutorials do. grpcurl doesn't show ``recoverable: false`` at all, because ``false`` is a default
+value.
 
-Some damage produces no error. If the archive *ends* in the middle of a record, for example because a download was cut
-short, the server sends what it has and closes the record with a ``record_end``. To find out whether a record is
-complete, ask for payloads (``include_payload: true``, the default) and raw bodies (``decode_http_payload:
-AUTO_DECODE_NONE``), and check that ``payload_length`` equals ``metadata.content_length``. With decoding on, the two
-can legitimately differ.
+An archive can also just *end* too early, for example because a download was cut short. If it ends inside a record's
+payload, the server sends a non-recoverable ``record_error`` such as "input ended 35588 bytes before the end of the
+record".
 
-That check needs the payloads. With ``include_payload: false`` the server skips the body and reports the length the
-record claims, so a cut-off record looks complete and nothing on the stream says otherwise. If you need the check but
-not the bytes, keep payloads on and discard them in your client. A record whose ``WARC-Type`` header is missing is left
-out without an error as well.
+The server only notices this while it reads the payload, so three cases still pass without an error:
+
+* With ``include_payload: false`` the server skips the body and reports the length the record claims, so a cut-off
+  record looks complete. If you need the check but not the bytes, keep payloads on and discard them in your client.
+* If the archive ends inside a record's *header* block, the record arrives with the headers that were there.
+* With ``decode_http_payload: AUTO_DECODE_ALL``, a cut-off body that is gzip-encoded ends early without an error. The
+  default setting doesn't touch content encodings and reports the missing bytes.
+
+A record whose ``WARC-Type`` header is missing is left out without an error as well.
 
 Back-Pressure
 ^^^^^^^^^^^^^
