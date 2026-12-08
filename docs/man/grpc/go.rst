@@ -45,6 +45,7 @@ Unlike the other tutorials, this one commits the generated code. A Go module sho
 
 .. literalinclude:: ../../../examples/grpc/go/internal/fastwarcpb/generate.go
    :language: go
+   :start-at: // Package fastwarcpb
    :tab-width: 4
    :class: wrap-lines
 
