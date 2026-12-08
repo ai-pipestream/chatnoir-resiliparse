@@ -25,12 +25,12 @@ Running the Server
 
 The server is a single binary called ``fastwarc-grpc``. Building it needs Rust 1.91 or newer and the protobuf compiler
 ``protoc`` (``apt install protobuf-compiler`` on Debian and Ubuntu, ``brew install protobuf`` on macOS). Clone the
-repository and build the server from there. The tutorials need the clone anyway, for the proto files and the sample
+tutorial branch and build the server from there. The tutorials need the clone anyway, for the proto files and the sample
 archives in ``test-data``:
 
 .. code-block:: bash
 
-    git clone https://github.com/chatnoir-eu/chatnoir-resiliparse.git
+    git clone --branch claude/grpc-tutorials https://github.com/ai-pipestream/chatnoir-resiliparse.git
     cd chatnoir-resiliparse
     cargo build --release -p fastwarc-grpc
     ./target/release/fastwarc-grpc
@@ -148,7 +148,8 @@ Which call to use depends on size.
 ``ParseArchive`` is a plain request and response: you send the whole archive and get back every record with its full
 payload. It is the easiest call to use, but everything has to fit in one gRPC message. The server accepts up to 16 MiB
 and fails with ``RESOURCE_EXHAUSTED`` if the decoded response would be larger than that. Many gRPC clients also refuse
-messages over 4 MiB unless you raise their limit. Use it for single records, test fixtures and small files.
+messages over 4 MiB unless you raise their limit. See :ref:`how to raise either limit <grpc-message-size>`. Use it for
+single records, test fixtures and small files.
 
 A problem with one record doesn't fail the call. It comes back inside the response, in an ``errors`` list next to
 ``records``, and the call still finishes with status ``OK``. So check ``errors`` instead of waiting for a gRPC error.
@@ -190,10 +191,11 @@ come back while the client is still uploading.
 What You Send
 ^^^^^^^^^^^^^
 
-The first message must carry a ``config``. Every message after that carries a ``chunk`` of archive bytes. Chunks can be
-any size: the server joins them in order, and it doesn't matter if a record or a gzip member is split across two. When
-the archive is complete, you close your side of the stream, which gRPC calls a *half-close*. Sending a second config,
-or a chunk before the config, fails the call with ``INVALID_ARGUMENT``.
+The first message must carry a ``config``. Every message after that carries a ``chunk`` of archive bytes. The server
+joins the chunks in order, and it doesn't matter if a record or a gzip member is split across two. Each gRPC message
+must fit within 16 MiB in the stock build, including the protobuf overhead. See :ref:`grpc-message-size`. When the
+archive is complete, you close your side of the stream, which gRPC calls a *half-close*. Sending a second config, or
+a chunk before the config, fails the call with ``INVALID_ARGUMENT``.
 
 What You Get Back
 ^^^^^^^^^^^^^^^^^
@@ -353,6 +355,25 @@ These are the options you'll use most:
 
 The proto file, ``fastwarc-grpc/proto/fastwarc/v1/warc_service.proto``, documents every field, including the few not
 listed here.
+
+.. _grpc-message-size:
+
+Changing the Message Size Limit
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The server's 16 MiB limit is set at build time. To raise it, change ``MAX_MESSAGE_SIZE`` in
+``fastwarc-grpc/src/transport.rs`` (for example, to ``32 * 1024 * 1024`` for 32 MiB), rebuild with
+``cargo build --release -p fastwarc-grpc``, and restart the server with the new binary. This raises the server's limit
+in both directions and the response budget for ``ParseArchive``. The HTTP/2 window settings control how much data
+can be in flight at once. The message size limit applies to each gRPC message.
+
+If the client needs to receive larger replies, raise its receive limit too. The examples use
+``grpc.max_receive_message_length`` in Node.js, ``grpc.MaxCallRecvMsgSize`` in Go, and
+``spring.grpc.client.channel.fastwarc.inbound.message.max-size`` in Spring Boot. With grpcurl, use
+``-max-msg-sz 33554432`` to receive replies up to 32 MiB.
+
+For large archives, use ``ParseWarc`` and keep the messages small. Split uploads into smaller chunks. For replies,
+lower ``payload_chunk_size``, or lower ``response_batch_size`` if several events are being packed into one message.
 
 
 Reading Files on the Server

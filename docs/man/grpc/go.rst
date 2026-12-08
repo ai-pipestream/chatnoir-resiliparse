@@ -109,7 +109,8 @@ metadata record after it gives us its length: 131,383 - 125,552 = 5,831 bytes.
 ``stream_pos`` counts the bytes *we* sent, so for a gzip file it is a position in the compressed file, which is what an
 index needs. By convention, a WARC file is compressed one record per gzip member, so the range from one ``stream_pos``
 to the next is a gzip member that can be decompressed on its own. An archive that was gzipped in one piece has no such
-ranges, so an index can't give random access to it.
+ranges, so an index can't give random access to it. Use one gzip member per record, or one frame per record for
+Zstandard and LZ4.
 
 This means we need to see *every* record, not just the ones we index. If the server filtered out request and metadata
 records, we would lose the boundaries between them. So the config asks for all records, but no payloads:
@@ -185,8 +186,9 @@ The Receiving Loop
 is either one event or a ``batch``. A type switch on ``GetKind()`` tells the events apart, because gRPC-Go represents a
 protobuf ``oneof`` as an interface with one wrapper type per member.
 
-``boundary`` implements the idea from above. A recoverable ``record_error`` is also a boundary, because the record the
-server couldn't parse still takes up bytes in the file. Without it, the record before would claim those bytes. A
+``boundary`` implements the idea from above. If the next offset stays the same or goes backwards, we fail instead of
+writing an unusable index. A recoverable ``record_error`` is also a boundary, because the record the server couldn't
+parse still takes up bytes in the file. Without it, the record before would claim those bytes. A
 non-recoverable error means the file is broken from there on, and half an index is worse than none, so we fail. The
 error has no position of its own, so the message names the last record the server could read.
 
@@ -286,6 +288,8 @@ each ``offset`` and ``length`` must cover exactly one complete gzip member holdi
 right URL, and the next byte must start another member. In the uncompressed file, each range must start with
 ``WARC/1.`` and end where the next record starts. Another test indexes the archive uncompressed and compressed with
 gzip, Zstandard and LZ4, and expects the same captures each time.
+
+A separate test gzips the same archive in one piece and checks that the indexer rejects the unusable offsets.
 
 ``TestInputErrorCancelsTheCall`` feeds the indexer a reader that fails halfway, like a dropped download, and expects
 the download error back quickly. Without the ``cancel()`` in the upload goroutine, the test hangs until its 10-second

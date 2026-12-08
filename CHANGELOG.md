@@ -19,6 +19,7 @@
 
 - **Breaking:** Decode HTTP transfer encoding by default. Use `AUTO_DECODE_NONE` to read the stored body.
 - Report unsupported HTTP encodings as recoverable when auto-decoding is enabled.
+- Clarify the gRPC message size limit and reject non-increasing record offsets in the Go CDXJ example.
 
 ## 2.0.1 (2026-11-04)
 

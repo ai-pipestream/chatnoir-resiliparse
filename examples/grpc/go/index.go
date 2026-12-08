@@ -84,13 +84,17 @@ func Index(ctx context.Context, client pb.WarcServiceClient, archive io.Reader) 
 	)
 	// boundary is called with the position of every record the server
 	// tells us about. It ends the pending one there.
-	boundary := func(pos uint64) {
+	boundary := func(pos uint64) error {
+		if seen && pos <= last {
+			return fmt.Errorf("record boundary at byte %d does not follow byte %d (compressed archives need one member or frame per record)", pos, last)
+		}
 		last, seen = pos, true
 		if pending != nil {
 			pending.Length = pos - pending.Offset
 			entries = append(entries, *pending)
 			pending = nil
 		}
+		return nil
 	}
 
 	for {
@@ -120,7 +124,9 @@ func Index(ctx context.Context, client pb.WarcServiceClient, archive io.Reader) 
 			switch kind := event.GetKind().(type) {
 			case *pb.ParseWarcResponse_RecordStart:
 				meta := kind.RecordStart.GetMetadata()
-				boundary(meta.GetStreamPos())
+				if err := boundary(meta.GetStreamPos()); err != nil {
+					return nil, err
+				}
 				if indexedTypes[meta.GetRecordType()] {
 					entry := entryFor(meta)
 					pending = &entry
@@ -141,7 +147,9 @@ func Index(ctx context.Context, client pb.WarcServiceClient, archive io.Reader) 
 				}
 				// A skipped record still takes up space in the file, so
 				// it's a boundary like any other.
-				boundary(e.GetStreamPos())
+				if err := boundary(e.GetStreamPos()); err != nil {
+					return nil, err
+				}
 
 			case *pb.ParseWarcResponse_PayloadChunk, *pb.ParseWarcResponse_RecordEnd:
 				// No payloads requested, and record_end carries nothing
@@ -154,7 +162,9 @@ func Index(ctx context.Context, client pb.WarcServiceClient, archive io.Reader) 
 		return nil, err
 	}
 	// The last record ends where the file ends.
-	boundary(sent.Load())
+	if err := boundary(sent.Load()); err != nil {
+		return nil, err
+	}
 	return entries, nil
 }
 

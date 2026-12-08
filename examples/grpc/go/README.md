@@ -2,6 +2,7 @@
 
 Builds a sorted CDXJ index of a WARC file using fastwarc-grpc. The tutorial in the Resiliparse manual,
 `docs/man/grpc/go.rst`, explains the code step by step.
+For compressed archives, use one gzip member or one compression frame per WARC record.
 
 ```sh
 # 1. start the server (repository root)

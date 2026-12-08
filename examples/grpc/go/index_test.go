@@ -105,6 +105,31 @@ func TestPlainOffsetsPointAtRecordHeaders(t *testing.T) {
 	}
 }
 
+func TestGzipWithoutRecordBoundariesIsRejected(t *testing.T) {
+	data, err := os.ReadFile(testData + "warcfile.warc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	if _, err := writer.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	entries, err := Index(ctx, client(t, envOr("FASTWARC_SERVER", "localhost:50061")), &compressed)
+	if err == nil || !strings.Contains(err.Error(), "compressed archives need one member or frame per record") {
+		t.Fatalf("got %v and %d entries, want a record boundary error", err, len(entries))
+	}
+	if len(entries) != 0 {
+		t.Fatalf("got %d entries, want no partial index", len(entries))
+	}
+}
+
 func TestEveryCompressionIndexesTheSameCaptures(t *testing.T) {
 	key := func(entries []Entry) string {
 		var b strings.Builder
