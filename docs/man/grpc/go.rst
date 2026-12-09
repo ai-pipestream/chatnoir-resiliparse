@@ -10,7 +10,7 @@ CDXJ, with one line per capture:
 .. code-block:: text
    :class: wrap-lines
 
-    nl,0900-hovenier)/gelderland/oosterbeek/ 20200808180209 {"digest":"AG6ZHIM4D2EBJ73SLIQAAGSACKXF3ZN2","filename":"warcfile.warc.gz","length":"5831","mime":"text/html","offset":"125552","status":"200","url":"http://0900-hovenier.nl/gelderland/oosterbeek/"}
+    nl,0900-hovenier)/gelderland/oosterbeek 20200808180209 {"digest":"AG6ZHIM4D2EBJ73SLIQAAGSACKXF3ZN2","filename":"warcfile.warc.gz","length":"5831","mime":"text/html","offset":"125552","status":"200","url":"http://0900-hovenier.nl/gelderland/oosterbeek/"}
 
 The line starts with the URL in a sortable form, then the capture time, then a JSON block. The ``offset`` and
 ``length`` fields are what make it useful: seek to byte 125,552 of ``warcfile.warc.gz``, read 5,831 bytes, decompress
@@ -21,7 +21,7 @@ index only needs record metadata, so the server can skip the payloads. What come
 per record for the sample archive, however large the records themselves are.
 
 Read :ref:`grpc-manual` first. This tutorial assumes you know what ``record_start``, ``payload_chunk`` and
-``record_end`` are. The finished project is in ``examples/grpc/go``, and every listing below is taken from it.
+``record_end`` are. The finished project is in ``fastwarc-grpc/examples/go``, and every listing below is taken from it.
 
 .. contents:: On this page
    :local:
@@ -43,7 +43,7 @@ Generating the Go Code
 Unlike the other tutorials, this one commits the generated code. A Go module should build with nothing but
 ``go build``, so we generate the client once and check it in. A ``go:generate`` comment records how to regenerate it:
 
-.. literalinclude:: ../../../examples/grpc/go/internal/fastwarcpb/generate.go
+.. literalinclude:: ../../../fastwarc-grpc/examples/go/internal/fastwarcpb/generate.go
    :language: go
    :start-at: // Package fastwarcpb
    :tab-width: 4
@@ -72,7 +72,7 @@ Connecting
 ``run`` in ``main.go`` is the program in outline: connect, open the file, index it, write the result. ``Index`` and
 ``WriteCDXJ`` are what the rest of this page builds.
 
-.. literalinclude:: ../../../examples/grpc/go/main.go
+.. literalinclude:: ../../../fastwarc-grpc/examples/go/main.go
    :language: go
    :start-after: // [start-run]
    :end-before: // [end-run]
@@ -116,7 +116,7 @@ Zstandard and LZ4.
 This means we need to see *every* record, not just the ones we index. If the server filtered out request and metadata
 records, we would lose the boundaries between them. So the config asks for all records, but no payloads:
 
-.. literalinclude:: ../../../examples/grpc/go/index.go
+.. literalinclude:: ../../../fastwarc-grpc/examples/go/index.go
    :language: go
    :start-after: // [start-config]
    :end-before: // [end-config]
@@ -140,7 +140,7 @@ Sending and Receiving at the Same Time
         RX --> E[index entries]
         UP -. "cancel() if the<br/>file can't be read" .-> S
 
-.. literalinclude:: ../../../examples/grpc/go/index.go
+.. literalinclude:: ../../../fastwarc-grpc/examples/go/index.go
    :language: go
    :start-after: // [start-index]
    :end-before: // [end-index]
@@ -158,7 +158,7 @@ input, because otherwise the server would wait for the rest of the archive and k
 The Upload
 ^^^^^^^^^^
 
-.. literalinclude:: ../../../examples/grpc/go/index.go
+.. literalinclude:: ../../../fastwarc-grpc/examples/go/index.go
    :language: go
    :start-after: // [start-upload]
    :end-before: // [end-upload]
@@ -177,7 +177,7 @@ works for input we can't ``Stat``, such as a pipe.
 The Receiving Loop
 ^^^^^^^^^^^^^^^^^^
 
-.. literalinclude:: ../../../examples/grpc/go/index.go
+.. literalinclude:: ../../../fastwarc-grpc/examples/go/index.go
    :language: go
    :start-after: // [start-receive]
    :end-before: // [end-receive]
@@ -200,7 +200,7 @@ manual explains why, and how to check an archive you don't trust.
 Building an Entry
 ^^^^^^^^^^^^^^^^^
 
-.. literalinclude:: ../../../examples/grpc/go/index.go
+.. literalinclude:: ../../../fastwarc-grpc/examples/go/index.go
    :language: go
    :start-after: // [start-entry]
    :end-before: // [end-entry]
@@ -211,11 +211,14 @@ headers, which are raw bytes. ``string(...)`` is safe for any bytes, because Go 
 Revisit records, which deduplicating crawlers write in place of a repeated capture, usually have no content type, so we
 give them the conventional ``warc/revisit``.
 
+An entry needs a capture time. A record whose ``WARC-Date`` is missing or unreadable has none, so the receiving loop
+leaves it out and says so on standard error. Its position still marks where the record before it ends.
+
 
 Writing the CDXJ File
 ---------------------
 
-.. literalinclude:: ../../../examples/grpc/go/cdxj.go
+.. literalinclude:: ../../../fastwarc-grpc/examples/go/cdxj.go
    :language: go
    :start-after: // [start-cdxj]
    :end-before: // [end-cdxj]
@@ -223,8 +226,12 @@ Writing the CDXJ File
 
 The first field is the URL in SURT form (Sort-friendly URI Reordering Transform): ``http://www.example.com/page``
 becomes ``com,example)/page``. With the host reversed, all pages of a site and its subdomains sort next to each other,
-so a lookup by URL prefix is a binary search. The example's ``SURT`` function handles ordinary URLs. Real indexers
-canonicalise a few more unusual cases.
+so a lookup by URL prefix is a binary search.
+
+The key is all lower case, path and query included, and has no trailing slash, so ``/Index/`` and ``/index`` share a
+key. That is how pywb and other replay tools build their keys, and they canonicalise the URL they look up in the same
+way. The exact URL of the capture stays in the ``url`` field. The example's ``SURT`` function handles ordinary URLs.
+Real indexers canonicalise a few more unusual cases.
 
 We sort in memory, which is fine for one WARC file. For a whole crawl, write unsorted lines and sort them with
 ``LC_ALL=C sort`` (so the order is by byte), or merge per-file indexes.

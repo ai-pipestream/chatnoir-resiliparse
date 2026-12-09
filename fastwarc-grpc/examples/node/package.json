@@ -12,7 +12,7 @@
   },
   "scripts": {
     "prepare": "npm run generate",
-    "generate": "proto-loader-gen-types --longs=String --enums=String --defaults --oneofs --includeComments --importFileExtension=.ts --grpcLib=@grpc/grpc-js --outDir=src/generated fastwarc/v1/warc_service.proto -I ../../../fastwarc-grpc/proto",
+    "generate": "proto-loader-gen-types --longs=String --enums=String --defaults --oneofs --includeComments --importFileExtension=.ts --grpcLib=@grpc/grpc-js --outDir=src/generated fastwarc/v1/warc_service.proto -I ../../proto",
     "check": "tsc --noEmit",
     "test": "node --test --test-force-exit"
   },

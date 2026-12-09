@@ -242,11 +242,12 @@ type RecordMetadata struct {
 	// content_length is the remaining record content length after HTTP header
 	// parsing, when enabled. Payload decoding does not recompute this value.
 	ContentLength uint64 `protobuf:"varint,3,opt,name=content_length,json=contentLength,proto3" json:"content_length,omitempty"`
-	// stream_pos is the byte offset at which the record starts, counted in the
-	// bytes the client sent. For gzip, Zstandard or LZ4 input this is a position
-	// in the compressed data, so with one compressed member per record it can be
-	// used to seek to the record in the original file. For uncompressed input it
-	// is a position in the file itself.
+	// stream_pos is the byte offset at which the record starts in the source
+	// stream: the bytes the client sent, or the file named by archive_path. For
+	// gzip, Zstandard or LZ4 input this is a position in the compressed data, so
+	// with one compressed member per record it can be used to seek to the record
+	// in the original file. For uncompressed input it is a position in the file
+	// itself.
 	StreamPos uint64 `protobuf:"varint,4,opt,name=stream_pos,json=streamPos,proto3" json:"stream_pos,omitempty"`
 	// is_http indicates the record content was detected as an HTTP message
 	// (Content-Type: application/http).

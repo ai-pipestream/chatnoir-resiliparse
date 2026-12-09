@@ -41,7 +41,7 @@ export type { ParseWarcConfig, RecordMetadata__Output as RecordMetadata, WarcSer
 // The proto files live in the server's crate. We load them at runtime from
 // there, which is how @grpc/proto-loader works: no generated JavaScript, just
 // the .proto files and (optionally) generated TypeScript types for them.
-const PROTO_DIR = fileURLToPath(new URL('../../../../fastwarc-grpc/proto', import.meta.url));
+const PROTO_DIR = fileURLToPath(new URL('../../../proto', import.meta.url));
 
 // [start-connect]
 export function connect(address: string): WarcServiceClient {

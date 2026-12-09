@@ -25,7 +25,8 @@ The dotted arrow is what holds the pipeline together. While Tika and OpenNLP wor
 for the next record, and gRPC's flow control carries that pause back to the upload.
 
 Read :ref:`grpc-manual` first. This tutorial assumes you know what ``record_start``, ``payload_chunk`` and
-``record_end`` are. The finished project is in ``examples/grpc/java-spring``, and every listing below is taken from it.
+``record_end`` are. The finished project is in ``fastwarc-grpc/examples/java-spring``, and every listing below is taken
+from it.
 
 .. contents:: On this page
    :local:
@@ -51,7 +52,7 @@ The gRPC client classes are generated from the ``.proto`` files at build time. S
 configures the `protobuf-maven-plugin <https://ascopes.github.io/protobuf-maven-plugin/>`__ with matching versions of
 ``protoc`` and the gRPC Java generator. We only add where the proto files are:
 
-.. literalinclude:: ../../../examples/grpc/java-spring/pom.xml
+.. literalinclude:: ../../../fastwarc-grpc/examples/java-spring/pom.xml
    :language: xml
    :start-at: <plugin>
    :end-at: </plugin>
@@ -76,7 +77,7 @@ Connecting to the Server
 Spring Boot manages gRPC channels for us. A channel is a long-lived connection to one server. We call ours
 ``fastwarc``:
 
-.. literalinclude:: ../../../examples/grpc/java-spring/src/main/resources/application.yaml
+.. literalinclude:: ../../../fastwarc-grpc/examples/java-spring/src/main/resources/application.yaml
    :language: yaml
    :start-after: # [start-channel]
    :end-before: # [end-channel]
@@ -87,7 +88,7 @@ payloads can be bigger. 16 MiB matches the server's own limit.
 
 Then we ask Spring for a stub on that channel:
 
-.. literalinclude:: ../../../examples/grpc/java-spring/src/main/java/org/example/warcpipeline/WarcPipelineApplication.java
+.. literalinclude:: ../../../fastwarc-grpc/examples/java-spring/src/main/java/org/example/warcpipeline/WarcPipelineApplication.java
    :language: java
    :start-after: // [start-app]
    :end-before: // [end-app]
@@ -112,7 +113,7 @@ built-in filter ``BUILTIN_FILTER_IS_HTTP`` additionally keeps only records whose
 leaves out ``response`` records for other protocols such as DNS or FTP. When you list several filters, a record has to
 pass all of them.
 
-.. literalinclude:: ../../../examples/grpc/java-spring/src/main/java/org/example/warcpipeline/AnalyzeController.java
+.. literalinclude:: ../../../fastwarc-grpc/examples/java-spring/src/main/java/org/example/warcpipeline/AnalyzeController.java
    :language: java
    :start-after: // [start-config]
    :end-before: // [end-config]
@@ -130,7 +131,7 @@ Talking to ParseWarc
 All the gRPC code is in one class, ``WarcRecordStream``. From the outside it is a single blocking method: give it an
 ``InputStream`` and a listener, and it calls the listener once per record.
 
-.. literalinclude:: ../../../examples/grpc/java-spring/src/main/java/org/example/warcpipeline/WarcRecordStream.java
+.. literalinclude:: ../../../fastwarc-grpc/examples/java-spring/src/main/java/org/example/warcpipeline/WarcRecordStream.java
    :language: java
    :start-after: // [start-parse]
    :end-before: // [end-parse]
@@ -146,7 +147,7 @@ Sending the Archive
 ``Call`` implements ``ClientResponseObserver``, a response observer with one extra method. ``beforeStart`` runs before
 the call goes out and gives us the request stream:
 
-.. literalinclude:: ../../../examples/grpc/java-spring/src/main/java/org/example/warcpipeline/WarcRecordStream.java
+.. literalinclude:: ../../../fastwarc-grpc/examples/java-spring/src/main/java/org/example/warcpipeline/WarcRecordStream.java
    :language: java
    :start-after: // [start-before-start]
    :end-before: // [end-before-start]
@@ -159,7 +160,7 @@ test file you won't notice. With a gigabyte archive and a busy server, the whole
 
 So the upload loop waits until the stream is ready before every chunk:
 
-.. literalinclude:: ../../../examples/grpc/java-spring/src/main/java/org/example/warcpipeline/WarcRecordStream.java
+.. literalinclude:: ../../../fastwarc-grpc/examples/java-spring/src/main/java/org/example/warcpipeline/WarcRecordStream.java
    :language: java
    :start-after: // [start-upload]
    :end-before: // [end-upload]
@@ -185,7 +186,7 @@ Receiving Records
 On the response side, gRPC calls ``onNext`` once per message. We asked for batching, so a message is either one event
 or a ``batch``. We unpack batches first and then handle each event the same way:
 
-.. literalinclude:: ../../../examples/grpc/java-spring/src/main/java/org/example/warcpipeline/WarcRecordStream.java
+.. literalinclude:: ../../../fastwarc-grpc/examples/java-spring/src/main/java/org/example/warcpipeline/WarcRecordStream.java
    :language: java
    :start-after: // [start-on-next]
    :end-before: // [end-on-next]
@@ -212,7 +213,7 @@ Reading Headers
 Some information has to come from the header blocks, such as the page URL in ``WARC-Target-URI``. Header names and
 values are raw ``bytes``, because WARC headers aren't guaranteed to be valid UTF-8, so we decode them ourselves:
 
-.. literalinclude:: ../../../examples/grpc/java-spring/src/main/java/org/example/warcpipeline/WarcRecord.java
+.. literalinclude:: ../../../fastwarc-grpc/examples/java-spring/src/main/java/org/example/warcpipeline/WarcRecord.java
    :language: java
    :start-after: // [start-header-lookup]
    :end-before: // [end-header-lookup]
@@ -224,7 +225,7 @@ Extracting Text and Language
 
 From here on it is plain Java. ``TextAnalyzer`` loads the OpenNLP language model from the classpath once, at startup:
 
-.. literalinclude:: ../../../examples/grpc/java-spring/src/main/java/org/example/warcpipeline/TextAnalyzer.java
+.. literalinclude:: ../../../fastwarc-grpc/examples/java-spring/src/main/java/org/example/warcpipeline/TextAnalyzer.java
    :language: java
    :start-after: // [start-models]
    :end-before: // [end-models]
@@ -232,7 +233,7 @@ From here on it is plain Java. ``TextAnalyzer`` loads the OpenNLP language model
 
 Then it does two things per record:
 
-.. literalinclude:: ../../../examples/grpc/java-spring/src/main/java/org/example/warcpipeline/TextAnalyzer.java
+.. literalinclude:: ../../../fastwarc-grpc/examples/java-spring/src/main/java/org/example/warcpipeline/TextAnalyzer.java
    :language: java
    :start-after: // [start-analyze]
    :end-before: // [end-analyze]
@@ -251,7 +252,7 @@ Streaming the Results
 
 The REST endpoint ties it together:
 
-.. literalinclude:: ../../../examples/grpc/java-spring/src/main/java/org/example/warcpipeline/AnalyzeController.java
+.. literalinclude:: ../../../fastwarc-grpc/examples/java-spring/src/main/java/org/example/warcpipeline/AnalyzeController.java
    :language: java
    :start-after: // [start-endpoint]
    :end-before: // [end-endpoint]
@@ -284,7 +285,7 @@ Start the server in one terminal and the application in another:
     # in the repository root
     ./target/release/fastwarc-grpc
 
-    # in examples/grpc/java-spring
+    # in fastwarc-grpc/examples/java-spring
     ./mvnw spring-boot:run
 
 Then send it one of the sample archives. Two of the lines that come back:

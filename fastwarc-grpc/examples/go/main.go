@@ -23,6 +23,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -34,6 +35,8 @@ import (
 )
 
 func main() {
+	log.SetFlags(0)
+	log.SetPrefix("warc-cdxj: ")
 	server := flag.String("server", envOr("FASTWARC_SERVER", "localhost:50061"), "fastwarc-grpc address")
 	timeout := flag.Duration("timeout", 30*time.Minute, "give up after this long")
 	flag.Usage = func() {

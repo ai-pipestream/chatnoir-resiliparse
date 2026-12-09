@@ -12,18 +12,11 @@ This page explains how the service works and what a client has to get right. Thr
 tested clients. You don't need to know gRPC already. If you have used a REST API and know roughly what a WARC record
 looks like, you can follow along.
 
-.. toctree::
-   :hidden:
-
-   grpc/java-spring
-   grpc/node
-   grpc/go
-
 
 Running the Server
 ------------------
 
-The server is a single binary called ``fastwarc-grpc``. Building it needs Rust 1.91 or newer and the protobuf compiler
+The server is a single binary called ``fastwarc-grpc``. Building it needs a Rust toolchain and the protobuf compiler
 ``protoc`` (``apt install protobuf-compiler`` on Debian and Ubuntu, ``brew install protobuf`` on macOS). Clone the
 repository and build the server from there. The tutorials need the clone anyway, for the proto files and the sample
 archives in ``test-data``:
@@ -35,9 +28,9 @@ archives in ``test-data``:
     cargo build --release -p fastwarc-grpc
     ./target/release/fastwarc-grpc
 
-The server is also published on `crates.io <https://crates.io/crates/fastwarc-grpc>`__ (version 2.1.0 at the time of
-writing). If you only want the binary, ``cargo install fastwarc-grpc`` builds it and puts it in ``~/.cargo/bin``. In
-that case, run ``fastwarc-grpc`` wherever the tutorials say ``./target/release/fastwarc-grpc``.
+The server is also published on `crates.io <https://crates.io/crates/fastwarc-grpc>`__. If you only want the binary,
+``cargo install fastwarc-grpc`` builds it and puts it in ``~/.cargo/bin``. In that case, run ``fastwarc-grpc`` wherever
+the tutorials say ``./target/release/fastwarc-grpc``.
 
 When it starts, the server prints one line saying where it listens::
 
@@ -417,9 +410,16 @@ therefore land in the package ``fastwarc.v1``, and other languages use their own
 Tutorials
 ---------
 
+.. toctree::
+   :hidden:
+
+   grpc/java-spring
+   grpc/node
+   grpc/go
+
 Each tutorial builds a small, complete client and explains every part of it. The code lives in the repository under
-``examples/grpc``, and every listing in the tutorials is taken from those files. Each example comes with tests that run
-against a live server.
+``fastwarc-grpc/examples``, and every listing in the tutorials is taken from those files. Each example comes with tests
+that run against a live server.
 
 :doc:`grpc/java-spring`
     A Spring Boot service that accepts a WARC upload, streams it through ``ParseWarc``, extracts the text of each page

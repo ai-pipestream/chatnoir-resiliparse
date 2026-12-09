@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -141,11 +142,17 @@ func Index(ctx context.Context, client pb.WarcServiceClient, archive io.Reader) 
 				if err := boundary(meta.GetStreamPos()); err != nil {
 					return nil, err
 				}
-				if indexedTypes[meta.GetRecordType()] {
+				switch {
+				case !indexedTypes[meta.GetRecordType()]:
+					pending = nil
+				case meta.GetRecordDate() == nil:
+					// No usable WARC-Date, so there is no capture time to
+					// index this record under. Leave it out and say so.
+					log.Printf("skipping record at byte %d: no valid WARC-Date", meta.GetStreamPos())
+					pending = nil
+				default:
 					entry := entryFor(meta)
 					pending = &entry
-				} else {
-					pending = nil
 				}
 
 			case *pb.ParseWarcResponse_RecordError:

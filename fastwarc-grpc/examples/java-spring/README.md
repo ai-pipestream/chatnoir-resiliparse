@@ -20,4 +20,4 @@ curl -s -H 'Content-Type: application/octet-stream' \
 `localhost:50061`.
 
 Requires JDK 21 or newer. Maven is not needed: `./mvnw` (the Maven Wrapper) downloads Maven 3.9.16 on first use. The
-proto files are compiled from `../../../fastwarc-grpc/proto`, so build inside a clone of the repository.
+proto files are compiled from `../../proto`, so build inside a clone of the repository.

@@ -18,4 +18,4 @@ node src/cli.ts --types response --titles ../../../test-data/warcfile.warc.gz
 `FASTWARC_SERVER=host:port` if the server isn't on `localhost:50061`.
 
 Requires Node.js 22.18 or newer, which runs TypeScript files directly. The proto files are loaded from
-`../../../fastwarc-grpc/proto`, so run it inside a clone of the repository.
+`../../proto`, so run it inside a clone of the repository.

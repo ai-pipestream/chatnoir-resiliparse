@@ -29,18 +29,18 @@ This is the full table of contents for this documentation:
 
 .. toctree::
    :maxdepth: 1
-   :caption: User Manual (gRPC)
-
-   man/grpc
-
-
-.. toctree::
-   :maxdepth: 1
    :caption: User Manual (Rust)
 
    Resiliparse <https://docs.rs/resiliparse/latest/resiliparse/>
    FastWARC <https://docs.rs/fastwarc/latest/fastwarc/>
    FastWARC-gRPC <https://docs.rs/fastwarc-grpc/latest/fastwarc_grpc/>
+
+
+.. toctree::
+   :maxdepth: 1
+   :caption: User Manual (gRPC)
+
+   man/grpc
 
 
 .. toctree::

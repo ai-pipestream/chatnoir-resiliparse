@@ -58,7 +58,7 @@
         <artifactId>protobuf-maven-plugin</artifactId>
         <configuration>
           <sourceDirectories>
-            <sourceDirectory>${project.basedir}/../../../fastwarc-grpc/proto</sourceDirectory>
+            <sourceDirectory>${project.basedir}/../../proto</sourceDirectory>
           </sourceDirectories>
         </configuration>
       </plugin>

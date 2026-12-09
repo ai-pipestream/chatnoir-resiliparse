@@ -69,7 +69,10 @@ func WriteCDXJ(w io.Writer, filename string, entries []Entry) error {
 // of its subdomains, next to each other in a sorted file.
 //
 // This is a simplified version of the canonicalisation real indexers do, but
-// it agrees with them on ordinary URLs.
+// it agrees with them on ordinary URLs. Like them, it lowercases the whole
+// key, path and query included, and drops a trailing slash: a replay tool
+// canonicalises the URL it looks up in the same way, and the "url" field of
+// the entry keeps the capture's exact URL.
 func SURT(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
@@ -82,10 +85,11 @@ func SURT(raw string) string {
 	if port := u.Port(); port != "" && !(port == "80" && u.Scheme == "http") && !(port == "443" && u.Scheme == "https") {
 		key += ":" + port
 	}
-	key += ")" + strings.ToLower(u.EscapedPath())
-	if key[len(key)-1] == ')' {
-		key += "/"
+	path := strings.TrimSuffix(strings.ToLower(u.EscapedPath()), "/")
+	if path == "" {
+		path = "/"
 	}
+	key += ")" + path
 	if u.RawQuery != "" {
 		params := strings.Split(strings.ToLower(u.RawQuery), "&")
 		slices.Sort(params)

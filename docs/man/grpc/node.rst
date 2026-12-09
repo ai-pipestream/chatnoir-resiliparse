@@ -23,7 +23,8 @@ cleanly on errors or when the caller loses interest. The gRPC part is a reusable
 few lines of ordinary Node.js.
 
 Read :ref:`grpc-manual` first. This tutorial assumes you know what ``record_start``, ``payload_chunk`` and
-``record_end`` are. The finished project is in ``examples/grpc/node``, and every listing below is taken from it.
+``record_end`` are. The finished project is in ``fastwarc-grpc/examples/node``, and every listing below is taken from
+it.
 
 .. contents:: On this page
    :local:
@@ -43,7 +44,7 @@ Setting Up the Project
 ----------------------
 
 The example already contains a ``package.json`` with every dependency pinned to the version we tested, and a
-``package-lock.json``. Inside ``examples/grpc/node``, install them with:
+``package-lock.json``. Inside ``fastwarc-grpc/examples/node``, install them with:
 
 .. code-block:: bash
 
@@ -59,7 +60,7 @@ that a service loaded at runtime has no types. ``proto-loader`` comes with a sec
 ``proto-loader-gen-types``, which writes TypeScript interfaces describing what the loader will produce. We run it from
 an npm script:
 
-.. literalinclude:: ../../../examples/grpc/node/package.json
+.. literalinclude:: ../../../fastwarc-grpc/examples/node/package.json
    :language: json
    :class: wrap-lines
    :start-at: "scripts"
@@ -77,7 +78,7 @@ Connecting
 
 This function loads the service and creates a client:
 
-.. literalinclude:: ../../../examples/grpc/node/src/warc.ts
+.. literalinclude:: ../../../fastwarc-grpc/examples/node/src/warc.ts
    :language: typescript
    :start-after: // [start-connect]
    :end-before: // [end-connect]
@@ -102,7 +103,7 @@ Uploading Without Filling Memory
 ``parseWarc`` is an async generator. It takes any ``Readable`` stream, such as a file, stdin or an HTTP response, and
 yields records. The first part starts the call and the upload:
 
-.. literalinclude:: ../../../examples/grpc/node/src/warc.ts
+.. literalinclude:: ../../../fastwarc-grpc/examples/node/src/warc.ts
    :language: typescript
    :start-after: // [start-parse]
    :end-before: // [end-parse]
@@ -130,7 +131,7 @@ Turning Events Back Into Records
 
 The second half reads the responses:
 
-.. literalinclude:: ../../../examples/grpc/node/src/warc.ts
+.. literalinclude:: ../../../fastwarc-grpc/examples/node/src/warc.ts
    :language: typescript
    :start-after: // [start-read]
    :end-before: // [end-read]
@@ -161,7 +162,7 @@ The URL of a record isn't among the pre-parsed metadata fields. It is in the ``W
 and values arrive as ``Buffer``\ s, because WARC headers aren't guaranteed to be valid UTF-8, so we decode them
 ourselves:
 
-.. literalinclude:: ../../../examples/grpc/node/src/warc.ts
+.. literalinclude:: ../../../fastwarc-grpc/examples/node/src/warc.ts
    :language: typescript
    :start-after: // [start-headers]
    :end-before: // [end-headers]
@@ -173,7 +174,7 @@ The Command-Line Tool
 With the module in place, the CLI is mostly argument handling. Node's built-in ``parseArgs`` is enough, and the options
 map directly onto a ``ParseWarcConfig``:
 
-.. literalinclude:: ../../../examples/grpc/node/src/cli.ts
+.. literalinclude:: ../../../fastwarc-grpc/examples/node/src/cli.ts
    :language: typescript
    :start-after: // [start-args]
    :end-before: // [end-args]
@@ -184,7 +185,7 @@ and Brotli pages.
 
 The main loop prints each record and reports errors:
 
-.. literalinclude:: ../../../examples/grpc/node/src/cli.ts
+.. literalinclude:: ../../../fastwarc-grpc/examples/node/src/cli.ts
    :language: typescript
    :start-after: // [start-main]
    :end-before: // [end-main]
@@ -198,7 +199,7 @@ exception with a numeric gRPC status ``code``. ``grpc.status`` maps the number b
 The title is taken from the HTML with a regular expression, which is good enough for a summary, and decoded with the
 charset the server found in the HTTP headers:
 
-.. literalinclude:: ../../../examples/grpc/node/src/cli.ts
+.. literalinclude:: ../../../fastwarc-grpc/examples/node/src/cli.ts
    :language: typescript
    :start-after: // [start-describe]
    :end-before: // [end-describe]

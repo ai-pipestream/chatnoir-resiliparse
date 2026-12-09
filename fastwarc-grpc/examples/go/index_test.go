@@ -26,6 +26,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -144,6 +145,42 @@ func TestGzipWithoutRecordBoundariesIsRejected(t *testing.T) {
 	}
 }
 
+func TestRecordWithoutDateIsLeftOut(t *testing.T) {
+	record := func(uri, date string) string {
+		http := "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\nhello"
+		head := "WARC/1.0\r\nWARC-Type: response\r\n"
+		if date != "" {
+			head += "WARC-Date: " + date + "\r\n"
+		}
+		head += "WARC-Record-ID: <urn:uuid:2be52b4e-8dbf-4d7e-8050-990fcfdeab0c>\r\n" +
+			"WARC-Target-URI: " + uri + "\r\n" +
+			"Content-Type: application/http; msgtype=response\r\n" +
+			fmt.Sprintf("Content-Length: %d\r\n\r\n", len(http))
+		return head + http + "\r\n\r\n"
+	}
+	archive := record("http://example.com/dated", "2020-08-08T18:02:09Z") +
+		record("http://example.com/undated", "") +
+		record("http://example.com/misdated", "not-a-date") +
+		record("http://example.com/last", "2020-08-08T18:02:10Z")
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	entries, err := Index(ctx, client(t, envOr("FASTWARC_SERVER", "localhost:50061")), strings.NewReader(archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].URL != "http://example.com/dated" || entries[1].URL != "http://example.com/last" {
+		t.Fatalf("got %+v, want only the two dated captures", entries)
+	}
+	// The skipped records still mark where their neighbours end.
+	if want := uint64(len(record("http://example.com/dated", "2020-08-08T18:02:09Z"))); entries[0].Length != want {
+		t.Errorf("first entry is %d bytes long, want %d", entries[0].Length, want)
+	}
+	if entries[1].Offset+entries[1].Length != uint64(len(archive)) {
+		t.Errorf("last entry ends at byte %d, want %d", entries[1].Offset+entries[1].Length, len(archive))
+	}
+}
+
 func TestEveryCompressionIndexesTheSameCaptures(t *testing.T) {
 	key := func(entries []Entry) string {
 		var b strings.Builder
@@ -239,7 +276,8 @@ func TestSURT(t *testing.T) {
 		"https://blog.example.co.uk/Path/x.html": "uk,co,example,blog)/path/x.html",
 		"http://example.com:8080/a?b=2&a=1":      "com,example:8080)/a?a=1&b=2",
 		"http://example.com:80/":                 "com,example)/",
-		"http://06.live-radsport.ch/tippspiel/":  "ch,live-radsport,06)/tippspiel/",
+		"http://06.live-radsport.ch/tippspiel/":  "ch,live-radsport,06)/tippspiel",
+		"http://example.com/Index?B=2&a=1":       "com,example)/index?a=1&b=2",
 	} {
 		if got := SURT(in); got != want {
 			t.Errorf("SURT(%q) = %q, want %q", in, got, want)

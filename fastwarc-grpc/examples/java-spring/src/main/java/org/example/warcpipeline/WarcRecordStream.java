@@ -31,6 +31,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -81,7 +82,7 @@ public class WarcRecordStream {
         Call call = new Call(listener, maxPayloadBytes);
         // A deadline makes sure a stalled call gives its parser slot back
         // on the server eventually, even if nobody notices the stall.
-        stub.withDeadlineAfter(callTimeout).parseWarc(call);
+        stub.withDeadlineAfter(callTimeout.toMillis(), TimeUnit.MILLISECONDS).parseWarc(call);
         call.upload(archive, config);
         call.awaitFinish();
     }
