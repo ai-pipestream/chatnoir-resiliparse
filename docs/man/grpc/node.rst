@@ -22,9 +22,8 @@ files, uploading a file without loading it into memory, turning the stream of ev
 cleanly on errors or when the caller loses interest. The gRPC part is a reusable module, so the CLI itself is only a
 few lines of ordinary Node.js.
 
-Read :ref:`grpc-manual` first. This tutorial assumes you know what ``record_start``, ``payload_chunk`` and
-``record_end`` are. The finished project is in ``fastwarc-grpc/examples/node``, and every listing below is taken from
-it.
+We assume you have read :ref:`grpc-manual` and know how ``record_start``, ``payload_chunk`` and ``record_end`` make up
+a record. All the code shown on this page comes from the finished project in ``fastwarc-grpc/examples/node``.
 
 .. contents:: On this page
    :local:
@@ -121,9 +120,9 @@ explicit loop shows what is going on.
 The ``AbortController`` covers the case where the server finishes first. After a fatal error in the archive the server
 stops reading, and no ``'drain'`` would ever come. Aborting makes ``once()`` give up instead of waiting forever.
 
-If reading the file fails, the upload cancels the call. Otherwise the server would wait for the rest of the archive and
-keep a parser slot busy. We also keep the error, so the caller sees "file not found" rather than the ``CANCELLED``
-status it caused.
+If reading the file fails, the upload cancels the call. A call left open would sit on a parser slot, waiting for bytes
+that never come. We also keep the error, so the caller sees "file not found" rather than the ``CANCELLED`` status it
+caused.
 
 
 Turning Events Back Into Records
@@ -139,9 +138,9 @@ The second half reads the responses:
 ``for await`` on a gRPC call reads one response message at a time. A ``batch`` is unpacked and each item handled as if
 it had arrived alone, so the rest of the code doesn't care whether batching is on.
 
-``recordStart`` opens a record and keeps its metadata, ``payloadChunk`` adds to it, and ``recordEnd`` closes it and
-yields it to the caller. Because of ``oneofs: true``, TypeScript checks the case labels: a typo like ``'recordStrat'``
-is a compile error.
+The ``switch`` rebuilds one record at a time. ``recordStart`` begins it, each ``payloadChunk`` is counted and, if the
+caller wants payloads, kept, and ``recordEnd`` yields the finished record. Because of ``oneofs: true``, TypeScript
+checks the case labels: a typo like ``'recordStrat'`` is a compile error.
 
 When the server hits a fatal error in the middle of a payload, it sends the error and then a ``record_end`` for the
 unfinished record. That is what ``aborted`` is for: we pass the error on and drop the half record.
@@ -158,9 +157,9 @@ that still runs. We cancel the call there, so the server frees its parser slot s
 Reading Headers
 ---------------
 
-The URL of a record isn't among the pre-parsed metadata fields. It is in the ``WARC-Target-URI`` header. Header names
-and values arrive as ``Buffer``\ s, because WARC headers aren't guaranteed to be valid UTF-8, so we decode them
-ourselves:
+The URL of a record isn't among the pre-parsed metadata fields. It is in the ``WARC-Target-URI`` header, and headers
+arrive as ``Buffer``\ s, not strings, since nothing guarantees that a WARC header is valid UTF-8. A small helper finds
+a header by name, whatever its case, and decodes the value:
 
 .. literalinclude:: ../../../fastwarc-grpc/examples/node/src/warc.ts
    :language: typescript
@@ -190,11 +189,11 @@ The main loop prints each record and reports errors:
    :start-after: // [start-main]
    :end-before: // [end-main]
 
-Failures arrive in two ways. Problems with a record come out of the generator as ``error`` events: a recoverable one
-means a record was skipped, and a non-recoverable one means the archive is broken from that point on. A non-recoverable
-error doesn't say where that point is, so the loop remembers where the last readable record starts and reports that
-instead. Problems with the call itself, such as an unreachable server or an expired deadline, are thrown as an
-exception with a numeric gRPC status ``code``. ``grpc.status`` maps the number back to a name such as ``UNAVAILABLE``.
+Problems with a record come out of the generator as ``error`` events: a recoverable one means a record was skipped,
+and a non-recoverable one means the archive is broken from that point on. A non-recoverable error doesn't say where
+that point is, so the loop remembers where the last readable record starts and reports that instead. Problems with the
+call itself, such as an unreachable server or an expired deadline, are thrown as an exception with a numeric gRPC
+status ``code``. ``grpc.status`` maps the number back to a name such as ``UNAVAILABLE``.
 
 The title is taken from the HTML with a regular expression, which is good enough for a summary, and decoded with the
 charset the server found in the HTTP headers:
@@ -285,7 +284,7 @@ Where to Go From Here
 
 * **ParseArchive for small inputs.** For a single record or a small file, ``client.parseArchive({config, archive},
   callback)`` is simpler: one request, one response.
-* **Deadlines.** ``parseWarc`` accepts a ``deadline`` option. Set one in a long-running service, so a stalled call
-  can't hold a server slot forever.
-* **Retries.** ``RESOURCE_EXHAUSTED`` (all slots busy) and ``UNAVAILABLE`` (server restarting) are worth retrying with
-  a backoff, as long as you can read the input again from the start.
+* **Deadlines.** ``parseWarc`` accepts a ``deadline`` option, which the CLI leaves unset. A long-running service
+  should set one, because a call that hangs keeps its slot on the server.
+* **Retries.** A call that fails with ``RESOURCE_EXHAUSTED`` or ``UNAVAILABLE`` can be tried again after a pause,
+  provided you can read the input again from the start. A file can be reopened. Standard input can't.

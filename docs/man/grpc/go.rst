@@ -20,8 +20,9 @@ In this tutorial we write ``warc-cdxj``, a Go program that builds such an index 
 index only needs record metadata, so the server can skip the payloads. What comes back is about a kilobyte and a half
 per record for the sample archive, however large the records themselves are.
 
-Read :ref:`grpc-manual` first. This tutorial assumes you know what ``record_start``, ``payload_chunk`` and
-``record_end`` are. The finished project is in ``fastwarc-grpc/examples/go``, and every listing below is taken from it.
+If you haven't read :ref:`grpc-manual` yet, start there. It explains the events a ``ParseWarc`` stream sends and the
+``stream_pos`` field this program depends on. The complete program is in ``fastwarc-grpc/examples/go``, and the
+listings below are cut from its source files.
 
 .. contents:: On this page
    :local:
@@ -151,9 +152,9 @@ one goroutine uploads the file while the other reads the results. Doing both in 
 first and reading afterwards, deadlocks once the file is large enough to fill the flow-control windows in both
 directions: the server can't send until we read, and won't read until it can send.
 
-The context is cancelled in two places. ``defer cancel()`` cancels the call however ``Index`` returns, which also
-unblocks the upload goroutine if it is stuck in ``Send``. And the upload goroutine cancels it when it can't read the
-input, because otherwise the server would wait for the rest of the archive and keep its parser slot.
+``defer cancel()`` cancels the call however ``Index`` returns, which also unblocks the upload goroutine if it is stuck
+in ``Send``. The upload goroutine cancels the context too when it can't read the input. The server has no way to know
+that the rest of the archive isn't coming, and would hold the parser slot until the deadline.
 
 The Upload
 ^^^^^^^^^^

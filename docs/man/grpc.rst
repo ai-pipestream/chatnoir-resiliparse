@@ -143,7 +143,7 @@ Two Ways to Parse
 Which call to use depends on size.
 
 ``ParseArchive`` is a plain request and response: you send the whole archive and get back every record with its full
-payload. It is the easiest call to use, but everything has to fit in one gRPC message. The server accepts up to 16 MiB
+payload. There is no stream to manage, but everything has to fit in one gRPC message. The server accepts up to 16 MiB
 and fails with ``RESOURCE_EXHAUSTED`` if the decoded response would be larger than that. Many gRPC clients also refuse
 messages over 4 MiB unless you raise their limit. See :ref:`how to raise either limit <grpc-message-size>`. Use it for
 single records, test fixtures and small files.
@@ -270,14 +270,13 @@ Web archives are messy, so the service keeps problems with *a record* apart from
      - Your gRPC library reports it as a failed call, usually through an exception or an error callback, not as a
        message on the stream.
 
-A client has to know two more things about the non-recoverable error. If it happens in the middle of a payload, it
-carries that record's ``stream_pos``, and a ``record_end`` for the unfinished record follows it, so the client can
-clean up. When it is the record structure that broke, the error has no position: its ``stream_pos`` is 0, wherever in
-the archive the damage is. To report where an archive breaks, remember the ``stream_pos`` of the last record you
-received, as the tutorials do. grpcurl doesn't show ``recoverable: false`` at all, because ``false`` is a default
-value.
+A non-recoverable error doesn't always say where the damage is. If it happens in the middle of a payload, it carries
+that record's ``stream_pos``, and a ``record_end`` for the unfinished record follows it, so the client can clean up.
+When it is the record structure that broke, the error has no position: its ``stream_pos`` is 0, wherever in the
+archive the damage is. To report where an archive breaks, remember the ``stream_pos`` of the last record you received,
+as the tutorials do. grpcurl doesn't show ``recoverable: false`` at all, because ``false`` is a default value.
 
-An archive can also just *end* too early, for example because a download was cut short. If it ends inside a record's
+An archive can also *end* too early, for example because a download was cut short. If it ends inside a record's
 payload, the server sends a non-recoverable ``record_error`` such as "input ended 35588 bytes before the end of the
 record".
 

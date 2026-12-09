@@ -24,9 +24,9 @@ letting records pile up:
 The dotted arrow is what holds the pipeline together. While Tika and OpenNLP work on one page, we don't ask the server
 for the next record, and gRPC's flow control carries that pause back to the upload.
 
-Read :ref:`grpc-manual` first. This tutorial assumes you know what ``record_start``, ``payload_chunk`` and
-``record_end`` are. The finished project is in ``fastwarc-grpc/examples/java-spring``, and every listing below is taken
-from it.
+The tutorial builds on :ref:`grpc-manual`, which explains the ``record_start``, ``payload_chunk`` and ``record_end``
+events used below, so read that page first. The finished project is in ``fastwarc-grpc/examples/java-spring``, and
+every listing here is taken from it.
 
 .. contents:: On this page
    :local:
@@ -107,11 +107,11 @@ is stable, and it shows exactly where flow control happens.
 Choosing What to Parse
 ----------------------
 
-The first message of a ``ParseWarc`` call is the config, so we start there. We only want web pages, and we tell the
-server to drop everything else. Two settings do this. ``record_types`` keeps only records of type ``response``. The
-built-in filter ``BUILTIN_FILTER_IS_HTTP`` additionally keeps only records whose content is an HTTP message, which
-leaves out ``response`` records for other protocols such as DNS or FTP. When you list several filters, a record has to
-pass all of them.
+The first message of a ``ParseWarc`` call is the config, so we start there. We only want web pages, so we tell the
+server to drop everything else. ``record_types`` keeps only records of type ``response``. The built-in filter
+``BUILTIN_FILTER_IS_HTTP`` additionally keeps only records whose content is an HTTP message, which leaves out
+``response`` records for other protocols such as DNS or FTP. When you list several filters, a record has to pass all
+of them.
 
 .. literalinclude:: ../../../fastwarc-grpc/examples/java-spring/src/main/java/org/example/warcpipeline/AnalyzeController.java
    :language: java
@@ -177,7 +177,7 @@ So the upload loop waits until the stream is ready before every chunk:
   open until the server has sent its last record.
 
 The upload runs on the thread that called ``parse``. Here that is a thread of Spring MVC's asynchronous task executor,
-which runs every ``StreamingResponseBody``. gRPC's own threads only run the short ready handler, which just wakes that
+which runs every ``StreamingResponseBody``. gRPC's own threads only run the short ready handler, which wakes that
 thread up.
 
 Receiving Records
@@ -231,7 +231,7 @@ From here on it is plain Java. ``TextAnalyzer`` loads the OpenNLP language model
    :end-before: // [end-models]
    :dedent: 4
 
-Then it does two things per record:
+``analyze`` then runs once for every page:
 
 .. literalinclude:: ../../../fastwarc-grpc/examples/java-spring/src/main/java/org/example/warcpipeline/TextAnalyzer.java
    :language: java
@@ -264,7 +264,7 @@ almost as soon as the upload starts.
 
 ``StreamingResponseBody`` also changes how long the request may run. Spring MVC handles every such response as an
 asynchronous request, and gives it a time limit. On Tomcat the default is 30 seconds, after which the response is
-closed with HTTP 200 and no error line, so the client would simply receive fewer pages than the archive holds.
+closed with HTTP 200 and no error line, so the client would receive fewer pages than the archive holds.
 ``application.yaml`` therefore sets ``spring.mvc.async.request-timeout`` to the same value as
 ``warc-pipeline.call-timeout``, 30 minutes.
 
